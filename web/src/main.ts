@@ -2,7 +2,7 @@ import "./style.css";
 import { createClient, type User } from "@supabase/supabase-js";
 import {
   buildView, commitsPerDay, fmtBytes, fmtCompact, fmtDate, fmtInt, fmtMetric, fmtMonth, fmtSigned, fromDay,
-  kpis, languageMix, METRIC_LABEL, prepare, toDay, valueAt,
+  fmtMonthYear, kpis, languageMix, METRIC_LABEL, prepare, toDay, valueAt,
   type Dataset, type Metric, type Mode, type Prepared, type Universe, type View,
 } from "./data";
 import { drawFrame, indexFromX, logFloor, yTarget, type FrameOpts, type Layout, type Theme } from "./chart";
@@ -12,7 +12,9 @@ import { bestVideoType, download, exportPNG, exportSVG, recordVideo } from "./ex
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || "https://kseznvlerqpdbabnxrja.supabase.co";
 const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || "sb_publishable_K7TTcCndu0D0zieZrCTIeQ_n187w5rn";
 const ALLOWED_EMAIL = "zaahier.ada@gmail.com";
-const DEFAULT_FROM = "2026-05-01";
+// On a first visit (nothing remembered, no h= in the URL) only repos with commits since this day
+// are selected; the timeline then starts at the earliest selected repo.
+const FIRST_VISIT_ACTIVE_SINCE = "2026-05-01";
 const CREDIT = "Repo Timelapse · github.com/ZaahierAdams";
 
 // Categorical palette (validated set; slot order is the CVD-safety mechanism — don't reorder).
@@ -43,6 +45,7 @@ const ICON = {
   repos: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 14 5 8 7.8 2 5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M2 8l6 2.8L14 8M2 11l6 2.8 6-2.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   search: `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.2 10.2 3.3 3.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
   table: `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2.5 6.5h11M2.5 9.8h11M6.5 6.5V13" stroke="currentColor" stroke-width="1.4"/></svg>`,
+  install: `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="1.5" width="8" height="13" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 4.5v5M6 7.7 8 9.7l2-2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   close: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`,
 };
 
@@ -92,6 +95,21 @@ function renderError(msg: string) {
   document.getElementById("rt")!.onclick = () => location.reload();
 }
 
+// ---------------------------------------------------------------- installable app (PWA)
+if ("serviceWorker" in navigator && import.meta.env.PROD) {
+  addEventListener("load", () => navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {}));
+}
+interface InstallPrompt extends Event { prompt(): Promise<void>; userChoice: Promise<{ outcome: string }> }
+let installPrompt: InstallPrompt | null = null;
+const standalone = () => matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const syncInstall = () => {
+  const b = document.getElementById("installBtn");
+  if (b) b.hidden = standalone() || !(installPrompt || isIOS());
+};
+addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installPrompt = e as InstallPrompt; syncInstall(); });
+addEventListener("appinstalled", () => { installPrompt = null; syncInstall(); });
+
 // ---------------------------------------------------------------- boot
 async function boot() {
   renderLoading("Checking sign-in…");
@@ -121,13 +139,13 @@ boot().catch((e) => renderError(String(e?.message ?? e)));
 
 // ---------------------------------------------------------------- app state
 type ViewKind = "animated" | "static";
-type Preset = "default" | "30d" | "90d" | "ytd" | "12m" | "all" | "custom";
+type Preset = "auto" | "30d" | "90d" | "ytd" | "12m" | "all" | "custom";
 interface State {
   metric: Metric; mode: Mode; preset: Preset; from: number; to: number;
   log: boolean; total: boolean; idle: boolean; view: ViewKind; hidden: Set<string>; speed: number; loop: boolean;
 }
-const PRESETS: { id: Preset; label: string }[] = [
-  { id: "default", label: "Since May 2026" },
+const PRESETS: { id: Preset; label: string; short?: string }[] = [
+  { id: "auto", label: "From first selected repo", short: "From first repo" },
   { id: "30d", label: "Last 30 days" },
   { id: "90d", label: "Last 90 days" },
   { id: "ytd", label: "Year to date" },
@@ -138,7 +156,10 @@ function resolvePreset(p: Preset, u: Universe, st: State): [number, number] {
   const t = u.day1;
   const y = new Date(t * 86_400_000).getUTCFullYear();
   switch (p) {
-    case "default": return [toDay(DEFAULT_FROM), t];
+    case "auto": { // starts on the first commit of the earliest repo that's switched on
+      const borns = u.repos.filter((r) => !st.hidden.has(r.name)).map((r) => r.born);
+      return [borns.length ? Math.min(...borns) : u.day0, t];
+    }
     case "30d": return [t - 29, t];
     case "90d": return [t - 89, t];
     case "ytd": return [toDay(`${y}-01-01`), t];
@@ -153,24 +174,25 @@ function readState(u: Universe): State {
   const st: State = {
     metric: (["commits", "loc", "size"].includes(q.get("m") ?? "") ? q.get("m") : "loc") as Metric,
     mode: q.get("mode") === "w" ? "period" : "cumulative",
-    preset: (q.get("p") as Preset) || "default",
+    preset: (q.get("p") as Preset) || "auto",
     from: 0, to: 0,
     log: q.get("log") === "1", total: q.get("tot") === "1", idle: q.get("idle") === "1",
     view: q.get("v") === "s" ? "static" : "animated",
     // the URL wins (shared links); otherwise the last selection on this browser
-    hidden: new Set(q.has("h") ? (q.get("h") ?? "").split(",").filter(Boolean) : loadHidden()),
+    hidden: new Set(q.has("h") ? (q.get("h") ?? "").split(",").filter(Boolean) : loadHidden() ?? firstVisitHidden(u)),
     speed: Number(q.get("spd")) || 1, loop: q.get("loop") === "1",
   };
-  if (!PRESETS.some((p) => p.id === st.preset) && st.preset !== "custom") st.preset = "default";
+  if (!PRESETS.some((p) => p.id === st.preset) && st.preset !== "custom") st.preset = "auto";
+  if (!SPEEDS.includes(st.speed)) st.speed = 1;
   if (st.preset === "custom" && q.get("from") && q.get("to")) { st.from = toDay(q.get("from")!); st.to = toDay(q.get("to")!); }
-  else { if (st.preset === "custom") st.preset = "default"; [st.from, st.to] = resolvePreset(st.preset, u, st); }
+  else { if (st.preset === "custom") st.preset = "auto"; [st.from, st.to] = resolvePreset(st.preset, u, st); }
   return st;
 }
 function writeState(st: State) {
   const q = new URLSearchParams();
   if (st.metric !== "loc") q.set("m", st.metric);
   if (st.mode === "period") q.set("mode", "w");
-  if (st.preset !== "default") q.set("p", st.preset);
+  if (st.preset !== "auto") q.set("p", st.preset);
   if (st.preset === "custom") { q.set("from", fromDay(st.from)); q.set("to", fromDay(st.to)); }
   if (st.log) q.set("log", "1");
   if (st.total) q.set("tot", "1");
@@ -184,11 +206,31 @@ function writeState(st: State) {
   history.replaceState(null, "", location.pathname + (s ? `?${s}` : ""));
   try { localStorage.setItem(HIDDEN_KEY, JSON.stringify([...st.hidden])); } catch { /* private mode */ }
 }
-function loadHidden(): string[] {
+function loadHidden(): string[] | null {
   try {
-    const v = JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? "[]");
-    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
-  } catch { return []; }
+    const raw = localStorage.getItem(HIDDEN_KEY);
+    if (raw == null) return null;
+    const v = JSON.parse(raw);
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : null;
+  } catch { return null; }
+}
+function firstVisitHidden(u: Universe): string[] {
+  const since = toDay(FIRST_VISIT_ACTIVE_SINCE) - u.day0;
+  return u.repos.filter((p) => {
+    for (let i = Math.max(0, since); i < p.commits.length; i++) if (p.commits[i] > 0) return false;
+    return true;
+  }).map((p) => p.name);
+}
+const SPEEDS = [0.25, 0.5, 1, 2, 4, 10, 20];
+type SortKey = "new" | "old" | "name";
+const SORT_KEY = "rt-repo-sort";
+function loadSort(): SortKey {
+  try { const v = localStorage.getItem(SORT_KEY); if (v === "old" || v === "name") return v; } catch { /* */ }
+  return "new";
+}
+/** When the repo came into being: its GitHub creation date or its first commit, whichever is earlier. */
+function createdDay(p: Prepared) {
+  return p.raw.created_at ? Math.min(toDay(p.raw.created_at), p.born) : p.born;
 }
 
 // ---------------------------------------------------------------- theme
@@ -218,6 +260,7 @@ function start(ds: Dataset, user: User | null) {
       <div class="brand">${ICON.mark}<span>Repo Timelapse</span></div>
       <div class="spacer"></div>
       <span class="updated" id="updated"></span>
+      <button class="icon-btn" id="installBtn" title="Install as an app" aria-label="Install as an app" hidden>${ICON.install}</button>
       <button class="icon-btn" id="tableBtn" title="Data table &amp; how it's measured" aria-label="Open data table" aria-haspopup="dialog">${ICON.table}</button>
       <button class="icon-btn" id="themeBtn" title="Toggle light / dark" aria-label="Toggle theme"></button>
       ${user ? `<div class="user">${avatar ? `<img class="avatar" src="${esc(avatar)}" alt="" referrerpolicy="no-referrer">` : ""}
@@ -247,11 +290,14 @@ function start(ds: Dataset, user: User | null) {
         <div class="popover repo-pop" id="reposPop" hidden role="dialog" aria-label="Repos to show">
           <label class="rp-search">${ICON.search}<input type="search" id="repoSearch" placeholder="Filter repos" autocomplete="off" spellcheck="false" aria-label="Filter repos"></label>
           <div class="rp-bar">
-            <span id="rpCount"></span><span class="spacer"></span>
+            <div class="mini-seg" id="rpSort" role="group" aria-label="Sort repos">
+              <button data-s="new">Newest</button><button data-s="old">Oldest</button><button data-s="name">A–Z</button>
+            </div><span class="spacer"></span>
             <button class="link-btn" data-a="all">All</button><button class="link-btn" data-a="none">None</button><button class="link-btn" data-a="invert">Invert</button>
           </div>
           <div class="rp-list" id="repoList"></div>
-          <label class="rp-foot"><input type="checkbox" class="cb" id="idleChk"><span>Include idle repos</span><span class="muted" id="idleNote"></span></label>
+          <div class="rp-foot"><span class="muted" id="rpCount"></span>
+            <label id="idleLbl" title="Repos with no commits in the selected range"><input type="checkbox" class="cb" id="idleChk"><span>Include idle repos</span><span class="muted" id="idleNote"></span></label></div>
         </div>
       </div>
       <button class="chip-toggle" id="logT"><span class="box"></span>Log scale</button>
@@ -277,7 +323,7 @@ function start(ds: Dataset, user: User | null) {
         <span class="static-note" id="staticNote">Hover the chart for exact values on any day.</span>
         <span class="date" id="pDate"></span>
         <select class="speed" id="speed" aria-label="Playback speed">
-          <option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option>
+          ${SPEEDS.map((v) => `<option value="${v}">${v}×</option>`).join("")}
         </select>
         <button class="icon-btn loop" id="loopBtn" title="Loop" aria-label="Loop" aria-pressed="false">${ICON.loop}</button>
         <div class="menu">
@@ -370,14 +416,19 @@ function start(ds: Dataset, user: User | null) {
   const lastIndex = () => Math.max(0, view.xs.length - 1);
 
   function recompute(resetAnim: boolean) {
+    // keep the playhead on the same date if the range moves under it (auto range + toggles)
+    const prevDay = view ? cursorDay() : 0, wasAtEnd = !view || cursor >= lastIndex();
+    if (st.preset === "auto") [st.from, st.to] = resolvePreset("auto", u, st);
     const exists = u.repos.filter((p) => p.born <= st.to);
-    const active = exists.filter(activeInRange);
+    // in auto mode the range grows to include whatever is selected, so there are no "idle" repos
+    const active = st.preset === "auto" ? exists : exists.filter(activeInRange);
     idleCount = exists.length - active.length;
     candidates = (st.idle ? exists : active).sort((a, b) => a.born - b.born || a.name.localeCompare(b.name));
     view = buildView(u, visible(), st.metric, st.mode, st.from, st.to, st.total);
     if (st.view === "static") cursor = lastIndex();
     else if (resetAnim) { cursor = 0; holdT = 0; }
-    else cursor = Math.min(cursor, lastIndex());
+    else if (wasAtEnd) cursor = lastIndex();
+    else cursor = Math.max(0, Math.min(lastIndex(), (prevDay - view.xs[0]) / view.step));
     yAnim = yTarget(view, cursor, st.log);
     writeState(st);
     syncControls(); renderKpis(); renderPicker(); renderHeatmap();
@@ -406,6 +457,7 @@ function start(ds: Dataset, user: User | null) {
       H = Math.max(240, wrap.clientHeight);
     } else {
       H = Math.round(W < 640 ? Math.max(380, W * 1.0) : Math.min(620, Math.max(380, W * 0.5)));
+      H = Math.min(H, Math.max(260, innerHeight - 80)); // landscape phones: keep the chart on screen
       wrap.style.height = `${H}px`;
     }
     const dpr = window.devicePixelRatio || 1;
@@ -490,7 +542,7 @@ function start(ds: Dataset, user: User | null) {
     $("player").classList.toggle("static", st.view === "static");
     const preset = PRESETS.find((p) => p.id === st.preset);
     $("rangeLabel").innerHTML = preset && st.preset !== "custom"
-      ? `${preset.label}<span class="rdates">${esc(fmtRange(st.from, st.to))}</span>` : esc(fmtRange(st.from, st.to));
+      ? `${preset.short ?? preset.label}<span class="rdates">${esc(fmtRange(st.from, st.to))}</span>` : esc(fmtRange(st.from, st.to));
     $("rangeBtn").title = `${fmtDate(st.from)} – ${fmtDate(st.to)}`;
     $("presetList").innerHTML = PRESETS.map((p) =>
       `<button class="preset" role="menuitemradio" aria-checked="${p.id === st.preset}" data-p="${p.id}"><span>${p.label}</span><span class="check">✓</span></button>`).join("");
@@ -567,6 +619,7 @@ function start(ds: Dataset, user: User | null) {
     if (!reposPop.hidden) { updateLive(false); if (matchMedia("(hover: hover)").matches) search.focus(); }
   };
   reposPop.addEventListener("click", (e) => e.stopPropagation());
+  let beforeOnly: Set<string> | null = null;
   const applyHidden = () => { recompute(false); kick(); };
   const shownRows = () => [...repoList.querySelectorAll<HTMLElement>(".rp-row")].filter((r) => !r.hidden).map((r) => r.dataset.name!);
   repoList.addEventListener("change", (e) => {
@@ -581,9 +634,9 @@ function start(ds: Dataset, user: User | null) {
     if (!b) return;
     const name = b.closest<HTMLElement>(".rp-row")!.dataset.name!;
     const vis = visible();
-    // "Only" on the repo that's already alone brings everything back
-    if (vis.length === 1 && vis[0].name === name) st.hidden.clear();
-    else st.hidden = new Set(u.repos.map((p) => p.name).filter((n) => n !== name));
+    // "Only" on the repo that's already alone brings back the selection from before
+    if (vis.length === 1 && vis[0].name === name) st.hidden = beforeOnly ?? new Set();
+    else { beforeOnly = new Set(st.hidden); st.hidden = new Set(u.repos.map((p) => p.name).filter((n) => n !== name)); }
     applyHidden();
   });
   reposPop.querySelector(".rp-bar")!.addEventListener("click", (e) => {
@@ -597,10 +650,17 @@ function start(ds: Dataset, user: User | null) {
     applyHidden();
   });
   search.addEventListener("input", filterPicker);
+  $("rpSort").addEventListener("click", (e) => {
+    const s = (e.target as HTMLElement).closest<HTMLElement>("[data-s]")?.dataset.s as SortKey | undefined;
+    if (!s || s === sortKey) return;
+    sortKey = s;
+    try { localStorage.setItem(SORT_KEY, s); } catch { /* private mode */ }
+    renderPicker(); repoList.scrollTop = 0; updateLive(false);
+  });
   search.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { // Enter shows only the top match
       const first = shownRows()[0];
-      if (first) { st.hidden = new Set(u.repos.map((p) => p.name).filter((n) => n !== first)); applyHidden(); }
+      if (first) { beforeOnly = new Set(st.hidden); st.hidden = new Set(u.repos.map((p) => p.name).filter((n) => n !== first)); applyHidden(); }
     }
   });
   $<HTMLInputElement>("idleChk").onchange = (e) => { st.idle = (e.target as HTMLInputElement).checked; applyHidden(); };
@@ -627,9 +687,19 @@ function start(ds: Dataset, user: User | null) {
     syncControls(); renderPicker(); if (!tableModal.hidden) renderTable(); draw(); updateLive(true);
   }
   if (user) $("signOut").onclick = () => sb.auth.signOut();
+  syncInstall();
+  $("installBtn").onclick = async () => {
+    if (installPrompt) {
+      const p = installPrompt; installPrompt = null;
+      await p.prompt(); await p.userChoice.catch(() => null); syncInstall();
+    } else if (isIOS()) toast("In Safari, tap Share, then “Add to Home Screen”", 5000);
+  };
 
   // hover tooltip
-  canvas.addEventListener("pointermove", (e) => {
+  // a tap (touch) shows the tooltip too, not just mouse hover
+  canvas.addEventListener("pointerdown", (e) => { if (e.pointerType !== "mouse") onPointer(e); });
+  canvas.addEventListener("pointermove", onPointer);
+  function onPointer(e: PointerEvent) {
     if (playing || !L) return;
     const r = canvas.getBoundingClientRect();
     const x = e.clientX - r.left, y = e.clientY - r.top;
@@ -637,8 +707,8 @@ function start(ds: Dataset, user: User | null) {
     const idx = indexFromX(view, L, x);
     if (idx > Math.ceil(cursor)) { hideTip(); return; }
     hoverIndex = idx; draw(); showTip(idx, x, y);
-  });
-  canvas.addEventListener("pointerleave", hideTip);
+  }
+  canvas.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") hideTip(); }); // a tap's tooltip stays
   function hideTip() { if (hoverIndex !== null) { hoverIndex = null; draw(); } tip.hidden = true; }
   function showTip(idx: number, x: number, y: number) {
     const day = view.xs[idx];
@@ -707,21 +777,26 @@ function start(ds: Dataset, user: User | null) {
 
   // ---------------------------------------------------------------- repo picker
   let pickerKeys = "";
+  let sortKey: SortKey = loadSort();
   function renderPicker() {
     const fromI = Math.max(st.from, u.day0) - u.day0, toI = Math.min(st.to, u.day1) - u.day0;
     const rc = new Map(candidates.map((p) => {
       let c = 0; for (let i = fromI; i <= toI; i++) c += p.commits[i];
       return [p.name, c] as const;
     }));
-    // busiest first; idle repos sink to the bottom alphabetically
-    const rows = [...candidates].sort((a, b) => rc.get(b.name)! - rc.get(a.name)! || a.name.localeCompare(b.name));
-    const keys = rows.map((p) => p.name).join("\n");
+    const byAlpha = (a: Prepared, b: Prepared) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
+    const rows = [...candidates].sort(
+      sortKey === "name" ? byAlpha
+      : sortKey === "old" ? (a, b) => createdDay(a) - createdDay(b) || byAlpha(a, b)
+      : (a, b) => createdDay(b) - createdDay(a) || byAlpha(a, b));
+    const keys = sortKey + "\n" + rows.map((p) => p.name).join("\n");
     if (keys !== pickerKeys) { // rebuild only when the set changes, so focus and scroll survive toggles
       pickerKeys = keys;
       repoList.innerHTML = rows.map((p) => {
-        const idle = rc.get(p.name) === 0;
-        return `<div class="rp-row" data-name="${esc(p.name)}" title="${esc(p.raw.description ?? p.name)}">
-          <label><input type="checkbox" class="cb"><span class="dot"></span><span class="name">${esc(p.name)}</span>${idle ? `<span class="tag">idle</span>` : ""}</label>
+        const idle = st.preset !== "auto" && rc.get(p.name) === 0;
+        const made = createdDay(p);
+        return `<div class="rp-row" data-name="${esc(p.name)}" title="${esc(p.raw.description ?? p.name)}${"\n"}Created ${fmtDate(made)}">
+          <label><input type="checkbox" class="cb"><span class="dot"></span><span class="name">${esc(p.name)}</span>${idle ? `<span class="tag">idle</span>` : ""}<span class="when">${esc(fmtMonthYear(made))}</span></label>
           <span class="val num"></span><button type="button" class="only" aria-label="Show only ${esc(p.name)}">Only</button></div>`;
       }).join("") || `<div class="rp-empty">No repos have commits in this range.</div>`;
     }
@@ -741,7 +816,9 @@ function start(ds: Dataset, user: User | null) {
     $("reposBtn").title = `${shown} of ${total} repos shown`;
     $("rpCount").textContent = `${shown} of ${total} shown`;
     $<HTMLInputElement>("idleChk").checked = st.idle;
-    $("idleNote").textContent = idleCount ? `${idleCount} with no commits in range` : "";
+    $("idleLbl").hidden = st.preset === "auto"; // auto range has no idle repos
+    for (const b of $("rpSort").querySelectorAll<HTMLElement>("button")) b.setAttribute("aria-pressed", String(b.dataset.s === sortKey));
+    $("idleNote").textContent = idleCount ? `(${idleCount})` : "";
   }
   function filterPicker() {
     const norm = (s: string) => s.toLowerCase().replace(/[-_.\s]+/g, "");
@@ -951,10 +1028,10 @@ function start(ds: Dataset, user: User | null) {
     }
   }
 
-  function toast(msg: string) {
+  function toast(msg: string, ms = 2600) {
     const t = Object.assign(document.createElement("div"), { className: "toast", textContent: msg });
     document.body.appendChild(t);
-    setTimeout(() => t.remove(), 2600);
+    setTimeout(() => t.remove(), ms);
   }
 
   // ---------------------------------------------------------------- go
