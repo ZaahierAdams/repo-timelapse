@@ -286,7 +286,7 @@ button, input, select { font: inherit; color: inherit; }
 .lang-row .lval { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); }
 .lang-row .lval span { color: var(--muted); margin-left: 6px; }
 
-.heat-scroll { overflow-x: auto; padding-bottom: 4px; flex: 1; min-width: 0; }
+.heat-scroll { position: relative; overflow-x: auto; padding-bottom: 4px; flex: 1; min-width: 0; }
 .heat { display: grid; grid-auto-flow: column; grid-template-rows: 14px repeat(7, var(--c, 12px)); grid-auto-columns: var(--c, 12px); gap: 2px; width: max-content; }
 .heat .cell { width: var(--c, 12px); height: var(--c, 12px); border-radius: min(3px, calc(var(--c, 12px) / 4)); background: var(--heat-0); }
 .heat .cell.l1 { background: var(--heat-1); } .heat .cell.l2 { background: var(--heat-2); }
