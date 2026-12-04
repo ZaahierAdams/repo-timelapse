@@ -293,12 +293,15 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, o: FrameOpt
   const items = heads.map((h) => ({ ...h, ly: h.y }));
   items.sort((a, b) => a.y - b.y);
   const minY = L.top - 6 * s, maxY = L.top + L.h + 4 * s;
-  for (let pass = 0; pass < 4; pass++) {
-    for (let i = 1; i < items.length; i++) items[i].ly = Math.max(items[i].ly, items[i - 1].ly + gap);
-    const over = items.length ? items[items.length - 1].ly - maxY : 0;
-    if (over > 0) for (const it of items) it.ly -= over;
-    for (let i = items.length - 2; i >= 0; i--) items[i].ly = Math.min(items[i].ly, items[i + 1].ly - gap);
-    if (items.length && items[0].ly < minY) { const d = minY - items[0].ly; for (const it of items) it.ly += d; }
+  // push labels apart downwards, pin the last inside the plot, then pack upwards from there;
+  // clamping (rather than shifting every label) lets a crowded bottom cluster rise without
+  // dragging an isolated top label out of the frame
+  const nl = items.length;
+  for (let pass = 0; pass < 3 && nl; pass++) {
+    for (let i = 1; i < nl; i++) items[i].ly = Math.max(items[i].ly, items[i - 1].ly + gap);
+    items[nl - 1].ly = Math.min(items[nl - 1].ly, maxY);
+    for (let i = nl - 2; i >= 0; i--) items[i].ly = Math.min(items[i].ly, items[i + 1].ly - gap);
+    items[0].ly = Math.max(items[0].ly, minY);
   }
   const labelX = Math.min(xAt(cursor), L.left + L.w) + 14 * s;
   ctx.textBaseline = "middle";
@@ -318,7 +321,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, o: FrameOpt
     ctx.font = `500 ${12 * s}px ${FONT}`;
     ctx.fillStyle = T.ink;
     const val = fmtMetric(view.metric, it.v, true);
-    // value sits after the name if there's room, otherwise it is omitted (tooltip/legend has it)
+    // value sits after the name if there's room, otherwise it is omitted (tooltip/repo picker has it)
     if (labelX + 11 * s + nw + 8 * s + ctx.measureText(val).width < o.width - 4 * s) {
       ctx.fillText(val, labelX + 11 * s + nw + 8 * s, it.ly - 0.5 * s);
     }
