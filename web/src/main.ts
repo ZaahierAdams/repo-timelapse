@@ -929,6 +929,15 @@ function start(ds: Dataset, user: User | null) {
       c.el.classList.toggle("future", anim && c.day > day);
       c.el.classList.toggle("cur", anim && c.day === day && cursor < lastIndex());
     }
+    // when the range is wider than the panel, keep the playhead's week in view
+    const sc = $("heatScroll");
+    if (anim && sc.scrollWidth > sc.clientWidth + 1) {
+      const cell = heatCells.find((c) => c.day === day) ?? heatCells[heatCells.length - 1];
+      if (cell) {
+        const target = cell.el.offsetLeft - sc.clientWidth * 0.6;
+        sc.scrollLeft = Math.max(0, Math.min(sc.scrollWidth - sc.clientWidth, target));
+      }
+    }
   }
 
   // ---------------------------------------------------------------- table

@@ -290,9 +290,19 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, o: FrameOpt
 
   // ---------------------------------------------------------------- direct labels (collision-resolved)
   const gap = 17 * s;
-  const items = heads.map((h) => ({ ...h, ly: h.y }));
-  items.sort((a, b) => a.y - b.y);
   const minY = L.top - 6 * s, maxY = L.top + L.h + 4 * s;
+  type Item = Head & { ly: number; more?: number };
+  let items: Item[] = heads.map((h) => ({ ...h, ly: h.y }));
+  // More labels than fit: keep the biggest (and the total line), summarise the rest as "+N more"
+  // at the bottom, so the leading repos are never the ones squeezed out.
+  const moreY = L.top + L.h - 6 * s; // clear of the x-axis labels
+  if (items.length > Math.floor((maxY - minY) / gap) + 1) {
+    const cap = Math.max(2, Math.floor((moreY - minY) / gap) + 1);
+    const ranked = [...items].sort((a, b) => (a.sr ? a.v : Infinity) < (b.sr ? b.v : Infinity) ? 1 : -1);
+    const kept = ranked.slice(0, cap - 1);
+    items = [...kept, { ...kept[0], name: `+${items.length - kept.length} more`, y: moreY, ly: moreY, more: items.length - kept.length }];
+  }
+  items.sort((a, b) => a.y - b.y || (a.more ? 1 : 0) - (b.more ? 1 : 0));
   // push labels apart downwards, pin the last inside the plot, then pack upwards from there;
   // clamping (rather than shifting every label) lets a crowded bottom cluster rise without
   // dragging an isolated top label out of the frame
@@ -307,6 +317,12 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, o: FrameOpt
   ctx.textBaseline = "middle";
   ctx.textAlign = "left";
   for (const it of items) {
+    if (it.more) {
+      ctx.font = `500 ${11.5 * s}px ${FONT}`;
+      ctx.fillStyle = T.muted;
+      ctx.fillText(`${it.name} · hover for all`, labelX + 11 * s, it.ly - 0.5 * s);
+      continue;
+    }
     if (Math.abs(it.ly - it.y) > 2) {
       ctx.strokeStyle = T.axis; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(it.x + 6 * s, it.y); ctx.lineTo(labelX - 4 * s, it.ly); ctx.stroke();
