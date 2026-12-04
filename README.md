@@ -35,20 +35,25 @@ There are **no personal access tokens and no secrets**. The ingest function acce
 - Animated line race: lines draw forward behind a moving date cursor, the y-axis rescales smoothly, labels follow each line's tip, and a new repo appears with a pulse on its first commit.
 - Static view with a crosshair tooltip showing every repo's value on the hovered day.
 - **Cumulative** or **per week** (commits per week, or net change in lines or size per week), plus log scale and an all-repos total line.
-- Date range presets (the default is **1 May 2026 to today**) and custom ranges.
+- Date range presets and custom ranges. The default, **From first selected repo**, starts on the first commit of the earliest repo that's switched on, so ticking an old repo stretches the timeline back to it. On a first visit only repos with commits since May 2026 are switched on.
+- Playback at 0.25×, 0.5×, 1×, 2×, 4×, 10× and 20×.
 - On desktop the whole dashboard fits one screen: the chart fills the height that's left, with the live language mix and the daily commit heatmap in a column beside it. Smaller screens stack and scroll.
 - Summary tiles, plus a data table (table icon, top right).
 - Exports:
   - PNG (3200×1800) and SVG.
   - CSV of the current view.
   - Video in 16:9, 1:1 and 9:16 (MP4 where the browser supports it, otherwise WebM).
-- **Repos** picker in the toolbar: search, tick repos on or off, **Only** to show just one (click it again to bring the rest back), All / None / Invert (limited to the search matches when you've typed one), and a switch for idle repos. Enter in the search box shows only the top match. Your selection is remembered on this browser.
+- **Repos** picker in the toolbar: sort by newest (default), oldest or name, search, tick repos on or off, **Only** to show just one (click it again to bring the rest back), All / None / Invert (limited to the search matches when you've typed one), and a switch for idle repos. Enter in the search box shows only the top match. Your selection is remembered on this browser.
 - The URL keeps the current view, so links are shareable; a shared link's repo selection takes precedence over the remembered one.
 - Keyboard: <kbd>Space</kbd> play/pause, <kbd>←</kbd>/<kbd>→</kbd> step a day (hold <kbd>Shift</kbd> for a week), <kbd>Home</kbd> restart, <kbd>Esc</kbd> closes menus.
 
+## Install as an app
+
+The site is a PWA. On Android or desktop Chrome/Edge, use the install icon in the top bar (or the browser's *Install app* menu). On iPhone or iPad, open it in Safari and choose **Share → Add to Home Screen**. The service worker caches only the app's own files; sign-in and the stats always come live from Supabase.
+
 ## Adding a repo
 
-Copy [`templates/repo-timelapse.yml`](templates/repo-timelapse.yml) to `.github/workflows/repo-timelapse.yml` in the repo. The first push runs it. To remove a repo, delete that file and run `select public.repo_timelapse_delete_repo('<name>');` in Supabase.
+Copy [`templates/repo-timelapse.yml`](templates/repo-timelapse.yml) to `.github/workflows/repo-timelapse.yml` in the repo. The first push runs it. This repo tracks itself the same way. To remove a repo, delete that file and run `select public.repo_timelapse_delete_repo('<name>');` in Supabase.
 
 ## Local development
 

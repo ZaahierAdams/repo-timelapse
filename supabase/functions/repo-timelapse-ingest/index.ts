@@ -41,8 +41,6 @@ Deno.serve(async (req) => {
   } catch {
     return json(401, { error: "invalid token" });
   }
-  if (repoName === "repo-timelapse") return json(200, { ok: true, skipped: "self" });
-
   if (Number(req.headers.get("content-length") ?? "0") > MAX_BYTES) return json(413, { error: "payload too large" });
   let body: { generated_at?: string; repo?: Record<string, unknown> | null };
   try {
