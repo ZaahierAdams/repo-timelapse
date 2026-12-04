@@ -36,13 +36,15 @@ There are **no personal access tokens and no secrets**. The ingest function acce
 - Static view with a crosshair tooltip showing every repo's value on the hovered day.
 - **Cumulative** or **per week** (commits per week, or net change in lines or size per week), plus log scale and an all-repos total line.
 - Date range presets (the default is **1 May 2026 to today**) and custom ranges.
-- Summary tiles, live language mix, a daily commit heatmap, and a data table.
+- On desktop the whole dashboard fits one screen: the chart fills the height that's left, with the live language mix and the daily commit heatmap in a column beside it. Smaller screens stack and scroll.
+- Summary tiles, plus a data table (table icon, top right).
 - Exports:
   - PNG (3200×1800) and SVG.
   - CSV of the current view.
   - Video in 16:9, 1:1 and 9:16 (MP4 where the browser supports it, otherwise WebM).
-- Click a repo to toggle it. Alt- or ⌘-click shows only that repo. The URL keeps the current view, so links are shareable.
-- Keyboard: <kbd>Space</kbd> play/pause, <kbd>←</kbd>/<kbd>→</kbd> step a day (hold <kbd>Shift</kbd> for a week), <kbd>Home</kbd> restart.
+- **Repos** picker in the toolbar: search, tick repos on or off, **Only** to show just one (click it again to bring the rest back), All / None / Invert (limited to the search matches when you've typed one), and a switch for idle repos. Enter in the search box shows only the top match. Your selection is remembered on this browser.
+- The URL keeps the current view, so links are shareable; a shared link's repo selection takes precedence over the remembered one.
+- Keyboard: <kbd>Space</kbd> play/pause, <kbd>←</kbd>/<kbd>→</kbd> step a day (hold <kbd>Shift</kbd> for a week), <kbd>Home</kbd> restart, <kbd>Esc</kbd> closes menus.
 
 ## Adding a repo
 

@@ -40,7 +40,21 @@ const ICON = {
   sun: `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
   moon: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>`,
   out: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3H4a1.5 1.5 0 0 0-1.5 1.5v7A1.5 1.5 0 0 0 4 13h2M10 5l3 3-3 3M13 8H6.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  repos: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 14 5 8 7.8 2 5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M2 8l6 2.8L14 8M2 11l6 2.8 6-2.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  search: `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.2 10.2 3.3 3.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+  table: `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2.5 6.5h11M2.5 9.8h11M6.5 6.5V13" stroke="currentColor" stroke-width="1.4"/></svg>`,
+  close: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`,
 };
+
+// Desktop "fit" layout: chart, language mix and daily commits share one screen, no page scroll.
+// Keep in sync with the matching @media block in style.css.
+const FIT = matchMedia("(min-width: 1024px) and (min-height: 620px)");
+const HIDDEN_KEY = "rt-hidden";
+const shortDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+function fmtRange(a: number, b: number) {
+  const ya = new Date(a * 86_400_000).getUTCFullYear(), yb = new Date(b * 86_400_000).getUTCFullYear();
+  return ya === yb ? `${shortDate.format(new Date(a * 86_400_000))} – ${fmtDate(b)}` : `${fmtDate(a)} – ${fmtDate(b)}`;
+}
 
 // ---------------------------------------------------------------- gate screens
 function gate(inner: string) {
@@ -143,7 +157,8 @@ function readState(u: Universe): State {
     from: 0, to: 0,
     log: q.get("log") === "1", total: q.get("tot") === "1", idle: q.get("idle") === "1",
     view: q.get("v") === "s" ? "static" : "animated",
-    hidden: new Set((q.get("h") ?? "").split(",").filter(Boolean)),
+    // the URL wins (shared links); otherwise the last selection on this browser
+    hidden: new Set(q.has("h") ? (q.get("h") ?? "").split(",").filter(Boolean) : loadHidden()),
     speed: Number(q.get("spd")) || 1, loop: q.get("loop") === "1",
   };
   if (!PRESETS.some((p) => p.id === st.preset) && st.preset !== "custom") st.preset = "default";
@@ -167,6 +182,13 @@ function writeState(st: State) {
   if (new URLSearchParams(location.search).has("local")) q.set("local", "1");
   const s = q.toString();
   history.replaceState(null, "", location.pathname + (s ? `?${s}` : ""));
+  try { localStorage.setItem(HIDDEN_KEY, JSON.stringify([...st.hidden])); } catch { /* private mode */ }
+}
+function loadHidden(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  } catch { return []; }
 }
 
 // ---------------------------------------------------------------- theme
@@ -196,6 +218,7 @@ function start(ds: Dataset, user: User | null) {
       <div class="brand">${ICON.mark}<span>Repo Timelapse</span></div>
       <div class="spacer"></div>
       <span class="updated" id="updated"></span>
+      <button class="icon-btn" id="tableBtn" title="Data table &amp; how it's measured" aria-label="Open data table" aria-haspopup="dialog">${ICON.table}</button>
       <button class="icon-btn" id="themeBtn" title="Toggle light / dark" aria-label="Toggle theme"></button>
       ${user ? `<div class="user">${avatar ? `<img class="avatar" src="${esc(avatar)}" alt="" referrerpolicy="no-referrer">` : ""}
         <button class="icon-btn" id="signOut" title="Sign out" aria-label="Sign out">${ICON.out}</button></div>` : ""}
@@ -209,7 +232,7 @@ function start(ds: Dataset, user: User | null) {
         <button data-v="cumulative">Cumulative</button><button data-v="period">Per week</button>
       </div>
       <div class="range">
-        <button class="range-btn" id="rangeBtn" aria-haspopup="dialog">${ICON.calendar}<span id="rangeLabel"></span></button>
+        <button class="range-btn" id="rangeBtn" aria-haspopup="dialog" aria-expanded="false">${ICON.calendar}<span id="rangeLabel"></span></button>
         <div class="popover" id="rangePop" hidden role="dialog" aria-label="Date range">
           <div id="presetList"></div>
           <div class="custom">
@@ -217,6 +240,18 @@ function start(ds: Dataset, user: User | null) {
             <label>To <input type="date" id="toIn"></label>
             <button class="btn" id="applyRange">Apply custom range</button>
           </div>
+        </div>
+      </div>
+      <div class="picker">
+        <button class="range-btn" id="reposBtn" aria-haspopup="dialog" aria-expanded="false">${ICON.repos}<span>Repos</span><span class="badge num" id="reposBadge"></span></button>
+        <div class="popover repo-pop" id="reposPop" hidden role="dialog" aria-label="Repos to show">
+          <label class="rp-search">${ICON.search}<input type="search" id="repoSearch" placeholder="Filter repos" autocomplete="off" spellcheck="false" aria-label="Filter repos"></label>
+          <div class="rp-bar">
+            <span id="rpCount"></span><span class="spacer"></span>
+            <button class="link-btn" data-a="all">All</button><button class="link-btn" data-a="none">None</button><button class="link-btn" data-a="invert">Invert</button>
+          </div>
+          <div class="rp-list" id="repoList"></div>
+          <label class="rp-foot"><input type="checkbox" class="cb" id="idleChk"><span>Include idle repos</span><span class="muted" id="idleNote"></span></label>
         </div>
       </div>
       <button class="chip-toggle" id="logT"><span class="box"></span>Log scale</button>
@@ -229,6 +264,7 @@ function start(ds: Dataset, user: User | null) {
 
     <section class="kpis" id="kpis" aria-label="Summary for the selected range"></section>
 
+    <div class="main">
     <section class="card chart-card">
       <div class="chart-wrap" id="wrap">
         <canvas id="cv" role="img" aria-label="Line chart"></canvas>
@@ -262,34 +298,30 @@ function start(ds: Dataset, user: User | null) {
       </div>
     </section>
 
-    <div class="legend-head">
-      <h2>Repositories</h2><span class="muted" id="legendNote" style="font-size:12px"></span>
-      <div class="spacer"></div>
-      <button class="link-btn" id="idleBtn"></button>
-      <button class="link-btn" id="allBtn">Show all</button>
-      <button class="link-btn" id="noneBtn">Hide all</button>
-    </div>
-    <div class="legend" id="legend"></div>
-
-    <section class="panels">
-      <div class="card panel">
+    <aside class="side">
+      <div class="card panel lang-panel" id="langPanel">
         <h3>Language mix</h3>
         <div class="panel-sub" id="langSub"></div>
         <div id="langs"></div>
       </div>
-      <div class="card panel">
+      <div class="card panel heat-panel" id="heatPanel">
         <h3>Daily commits</h3>
         <div class="panel-sub" id="heatSub"></div>
-        <div class="heat-wrap">
+        <div class="heat-wrap" id="heatWrap">
           <div class="heat-days"><span></span><span>Mon</span><span></span><span>Wed</span><span></span><span>Fri</span><span></span><span></span></div>
-          <div class="heat-scroll"><div class="heat" id="heat"></div></div>
+          <div class="heat-scroll" id="heatScroll"><div class="heat" id="heat"></div></div>
         </div>
         <div class="heat-legend">Less <span class="cell" style="background:var(--heat-0)"></span><span class="cell" style="background:var(--heat-1)"></span><span class="cell" style="background:var(--heat-2)"></span><span class="cell" style="background:var(--heat-3)"></span><span class="cell" style="background:var(--heat-4)"></span> More</div>
       </div>
-    </section>
-
-    <details class="card table-view">
-      <summary>Data table &amp; how it's measured</summary>
+    </aside>
+    </div>
+  </div>
+  <div class="modal-back" id="tableModal" hidden>
+    <div class="modal sheet" role="dialog" aria-modal="true" aria-labelledby="tTitle">
+      <div class="sheet-head">
+        <h3 id="tTitle">Data table</h3><span class="muted" id="tSub"></span><span class="spacer"></span>
+        <button class="icon-btn" id="tClose" aria-label="Close">${ICON.close}</button>
+      </div>
       <div class="tbl-wrap"><table id="tbl"></table></div>
       <div class="notes">
         <b>Commits</b> are non-merge commits on any branch, dated by author time (${esc(u.tz)}).
@@ -297,7 +329,7 @@ function start(ds: Dataset, user: User | null) {
         <b>Repo size</b> is the total size of all tracked files on the default branch, including assets.
         Each repo sends fresh stats on every push, via a GitHub Action that replays its full git history.
       </div>
-    </details>
+    </div>
   </div>
   <div class="modal-back" id="modal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mTitle">
@@ -348,7 +380,8 @@ function start(ds: Dataset, user: User | null) {
     else cursor = Math.min(cursor, lastIndex());
     yAnim = yTarget(view, cursor, st.log);
     writeState(st);
-    syncControls(); renderKpis(); renderLegend(); renderHeatmap(); renderTable();
+    syncControls(); renderKpis(); renderPicker(); renderHeatmap();
+    if (!$("tableModal").hidden) renderTable();
     draw(); updateLive(true);
   }
 
@@ -366,11 +399,19 @@ function start(ds: Dataset, user: User | null) {
   }
   function resize() {
     W = wrap.clientWidth;
-    H = Math.round(W < 640 ? Math.max(380, W * 1.0) : Math.min(620, Math.max(380, W * 0.5)));
+    if (FIT.matches) {
+      // the chart takes whatever height the viewport leaves; the canvas is absolutely
+      // positioned so it never feeds back into the wrapper's size
+      wrap.style.height = "";
+      H = Math.max(240, wrap.clientHeight);
+    } else {
+      H = Math.round(W < 640 ? Math.max(380, W * 1.0) : Math.min(620, Math.max(380, W * 0.5)));
+      wrap.style.height = `${H}px`;
+    }
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
-    canvas.style.height = `${H}px`;
-    if (view) draw();
+    const cw = Math.round(W * dpr), ch = Math.round(H * dpr);
+    if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+    if (view) { draw(); fitLangs(); }
   }
 
   function easeY(dt: number) {
@@ -422,11 +463,14 @@ function start(ds: Dataset, user: User | null) {
     scrub.style.setProperty("--p", `${p * 100}%`);
     const cd = Math.floor(cursorDay());
     $("pDate").textContent = st.view === "animated" ? fmtDate(Math.min(cd, st.to)) : `${fmtDate(view.from)} – ${fmtDate(view.to)}`;
-    // legend values
-    for (const el of document.querySelectorAll<HTMLElement>(".repo-chip")) {
-      const sr = view.series.find((s) => s.repo.name === el.dataset.name);
-      const v = sr ? valueAt(sr, cursor) : NaN;
-      el.querySelector(".val")!.textContent = sr ? fmtMetric(st.metric, v, true) : "";
+    // live values in the repo picker (only while it's open)
+    if (!$("reposPop").hidden) {
+      const byName = new Map(view.series.map((s) => [s.repo.name, s]));
+      for (const el of $("repoList").querySelectorAll<HTMLElement>(".rp-row")) {
+        const sr = byName.get(el.dataset.name!);
+        const v = sr ? valueAt(sr, cursor) : NaN;
+        el.querySelector(".val")!.textContent = sr && !Number.isNaN(v) ? fmtMetric(st.metric, v, true) : "";
+      }
     }
     const now = performance.now();
     if (force || now - lastLangT > 180) { renderLangs(Math.min(cd, st.to)); lastLangT = now; }
@@ -445,16 +489,15 @@ function start(ds: Dataset, user: User | null) {
     $<HTMLSelectElement>("speed").value = String(st.speed);
     $("player").classList.toggle("static", st.view === "static");
     const preset = PRESETS.find((p) => p.id === st.preset);
-    $("rangeLabel").textContent = preset && st.preset !== "custom"
-      ? `${preset.label} · ${fmtDate(st.from)} – ${fmtDate(st.to)}` : `${fmtDate(st.from)} – ${fmtDate(st.to)}`;
+    $("rangeLabel").innerHTML = preset && st.preset !== "custom"
+      ? `${preset.label}<span class="rdates">${esc(fmtRange(st.from, st.to))}</span>` : esc(fmtRange(st.from, st.to));
+    $("rangeBtn").title = `${fmtDate(st.from)} – ${fmtDate(st.to)}`;
     $("presetList").innerHTML = PRESETS.map((p) =>
       `<button class="preset" role="menuitemradio" aria-checked="${p.id === st.preset}" data-p="${p.id}"><span>${p.label}</span><span class="check">✓</span></button>`).join("");
     $<HTMLInputElement>("fromIn").value = fromDay(st.from);
     $<HTMLInputElement>("toIn").value = fromDay(st.to);
     $<HTMLInputElement>("fromIn").min = fromDay(u.day0); $<HTMLInputElement>("toIn").max = fromDay(u.day1);
     $("themeBtn").innerHTML = isDark() ? ICON.sun : ICON.moon;
-    $("idleBtn").textContent = st.idle ? "Hide idle repos" : idleCount ? `Show ${idleCount} idle repo${idleCount > 1 ? "s" : ""}` : "";
-    $("idleBtn").hidden = !st.idle && !idleCount;
     syncPlay();
     const upd = new Date(u.generatedAt);
     const hrs = Math.round((Date.now() - upd.getTime()) / 3_600_000);
@@ -486,9 +529,18 @@ function start(ds: Dataset, user: User | null) {
     kick(); updateLive(false);
   });
 
-  // date range popover
+  // popovers: one open at a time; outside click or Escape closes
+  const POPS = [["rangePop", "rangeBtn"], ["reposPop", "reposBtn"], ["exportPop", "exportBtn"]] as const;
+  function setPop(id: string | null) {
+    for (const [p, b] of POPS) {
+      const open = p === id;
+      $(p).hidden = !open;
+      $(b).setAttribute("aria-expanded", String(open));
+    }
+  }
+  const togglePop = (id: string) => setPop($(id).hidden ? id : null);
   const pop = $("rangePop");
-  $("rangeBtn").onclick = (e) => { e.stopPropagation(); pop.hidden = !pop.hidden; $("exportPop").hidden = true; };
+  $("rangeBtn").onclick = (e) => { e.stopPropagation(); togglePop("rangePop"); };
   pop.addEventListener("click", (e) => {
     e.stopPropagation();
     const b = (e.target as HTMLElement).closest<HTMLElement>(".preset");
@@ -505,22 +557,60 @@ function start(ds: Dataset, user: User | null) {
     st.preset = "custom"; st.from = Math.max(a, u.day0); st.to = Math.min(b, u.day1);
     pop.hidden = true; recompute(true); if (st.view === "animated") play();
   };
-  document.addEventListener("click", () => { pop.hidden = true; $("exportPop").hidden = true; });
+  document.addEventListener("click", () => setPop(null));
 
-  // legend
-  $("legend").addEventListener("click", (e) => {
-    const chip = (e.target as HTMLElement).closest<HTMLElement>(".repo-chip");
-    if (!chip) return;
-    const name = chip.dataset.name!;
-    if ((e as MouseEvent).altKey || (e as MouseEvent).metaKey) {
-      // solo
-      st.hidden = new Set(candidates.map((p) => p.name).filter((n) => n !== name));
-    } else if (st.hidden.has(name)) st.hidden.delete(name); else st.hidden.add(name);
-    recompute(false); kick();
+  // repo picker
+  const reposPop = $("reposPop"), repoList = $("repoList"), search = $<HTMLInputElement>("repoSearch");
+  $("reposBtn").onclick = (e) => {
+    e.stopPropagation();
+    togglePop("reposPop");
+    if (!reposPop.hidden) { updateLive(false); if (matchMedia("(hover: hover)").matches) search.focus(); }
+  };
+  reposPop.addEventListener("click", (e) => e.stopPropagation());
+  const applyHidden = () => { recompute(false); kick(); };
+  const shownRows = () => [...repoList.querySelectorAll<HTMLElement>(".rp-row")].filter((r) => !r.hidden).map((r) => r.dataset.name!);
+  repoList.addEventListener("change", (e) => {
+    const cb = e.target as HTMLInputElement;
+    const name = cb.closest<HTMLElement>(".rp-row")?.dataset.name;
+    if (!name) return;
+    if (cb.checked) st.hidden.delete(name); else st.hidden.add(name);
+    applyHidden();
   });
-  $("allBtn").onclick = () => { st.hidden.clear(); recompute(false); kick(); };
-  $("noneBtn").onclick = () => { candidates.forEach((p) => st.hidden.add(p.name)); recompute(false); };
-  $("idleBtn").onclick = () => { st.idle = !st.idle; recompute(false); kick(); };
+  repoList.addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>(".only");
+    if (!b) return;
+    const name = b.closest<HTMLElement>(".rp-row")!.dataset.name!;
+    const vis = visible();
+    // "Only" on the repo that's already alone brings everything back
+    if (vis.length === 1 && vis[0].name === name) st.hidden.clear();
+    else st.hidden = new Set(u.repos.map((p) => p.name).filter((n) => n !== name));
+    applyHidden();
+  });
+  reposPop.querySelector(".rp-bar")!.addEventListener("click", (e) => {
+    const a = (e.target as HTMLElement).closest<HTMLElement>("[data-a]")?.dataset.a;
+    if (!a) return;
+    const names = shownRows(); // a search narrows what All/None/Invert touch
+    const filtered = search.value.trim() !== "";
+    if (a === "all") { if (filtered) names.forEach((n) => st.hidden.delete(n)); else st.hidden.clear(); }
+    else if (a === "none") names.forEach((n) => st.hidden.add(n));
+    else names.forEach((n) => (st.hidden.has(n) ? st.hidden.delete(n) : st.hidden.add(n)));
+    applyHidden();
+  });
+  search.addEventListener("input", filterPicker);
+  search.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { // Enter shows only the top match
+      const first = shownRows()[0];
+      if (first) { st.hidden = new Set(u.repos.map((p) => p.name).filter((n) => n !== first)); applyHidden(); }
+    }
+  });
+  $<HTMLInputElement>("idleChk").onchange = (e) => { st.idle = (e.target as HTMLInputElement).checked; applyHidden(); };
+
+  // data table dialog
+  const tableModal = $("tableModal");
+  const closeTable = () => { tableModal.hidden = true; $("tableBtn").focus(); };
+  $("tableBtn").onclick = (e) => { e.stopPropagation(); setPop(null); renderTable(); tableModal.hidden = false; $("tClose").focus(); };
+  $("tClose").onclick = closeTable;
+  tableModal.addEventListener("click", (e) => { if (e.target === tableModal) closeTable(); });
 
   // theme
   $("themeBtn").onclick = () => {
@@ -534,7 +624,7 @@ function start(ds: Dataset, user: User | null) {
     theme = readTheme();
     const pal = isDark() ? PALETTE.dark : PALETTE.light;
     u.repos.forEach((p) => { p.color = p.slot >= 0 ? pal[p.slot] : null; });
-    syncControls(); renderLegend(); renderTable(); draw(); updateLive(true);
+    syncControls(); renderPicker(); if (!tableModal.hidden) renderTable(); draw(); updateLive(true);
   }
   if (user) $("signOut").onclick = () => sb.auth.signOut();
 
@@ -579,6 +669,13 @@ function start(ds: Dataset, user: User | null) {
 
   // keyboard
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (!tableModal.hidden) { closeTable(); return; }
+      const open = POPS.find(([p]) => !$(p).hidden);
+      if (open) { setPop(null); $(open[1]).focus(); }
+      return;
+    }
+    if (!tableModal.hidden) return;
     const tag = (e.target as HTMLElement).tagName;
     if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || e.metaKey || e.ctrlKey) return;
     if (e.code === "Space" && st.view === "animated") { e.preventDefault(); playing ? pause() : play(); }
@@ -608,23 +705,80 @@ function start(ds: Dataset, user: User | null) {
     ].join("");
   }
 
-  // ---------------------------------------------------------------- legend
-  function renderLegend() {
-    $("legend").innerHTML = candidates.map((p) => {
+  // ---------------------------------------------------------------- repo picker
+  let pickerKeys = "";
+  function renderPicker() {
+    const fromI = Math.max(st.from, u.day0) - u.day0, toI = Math.min(st.to, u.day1) - u.day0;
+    const rc = new Map(candidates.map((p) => {
+      let c = 0; for (let i = fromI; i <= toI; i++) c += p.commits[i];
+      return [p.name, c] as const;
+    }));
+    // busiest first; idle repos sink to the bottom alphabetically
+    const rows = [...candidates].sort((a, b) => rc.get(b.name)! - rc.get(a.name)! || a.name.localeCompare(b.name));
+    const keys = rows.map((p) => p.name).join("\n");
+    if (keys !== pickerKeys) { // rebuild only when the set changes, so focus and scroll survive toggles
+      pickerKeys = keys;
+      repoList.innerHTML = rows.map((p) => {
+        const idle = rc.get(p.name) === 0;
+        return `<div class="rp-row" data-name="${esc(p.name)}" title="${esc(p.raw.description ?? p.name)}">
+          <label><input type="checkbox" class="cb"><span class="dot"></span><span class="name">${esc(p.name)}</span>${idle ? `<span class="tag">idle</span>` : ""}</label>
+          <span class="val num"></span><button type="button" class="only" aria-label="Show only ${esc(p.name)}">Only</button></div>`;
+      }).join("") || `<div class="rp-empty">No repos have commits in this range.</div>`;
+    }
+    const byName = new Map(u.repos.map((p) => [p.name, p]));
+    for (const row of repoList.querySelectorAll<HTMLElement>(".rp-row")) {
+      const p = byName.get(row.dataset.name!)!;
       const on = !st.hidden.has(p.name);
-      const dormant = st.idle && !activeInRange(p);
-      return `<button class="repo-chip${dormant ? " dormant" : ""}" data-name="${esc(p.name)}" aria-pressed="${on}" title="${esc(p.raw.description ?? p.name)}${"\n"}Click to toggle · Alt/⌘-click to show only this repo">
-        <span class="dot" style="background:${p.color ?? theme.neutralSeries}"></span><span class="name">${esc(p.name)}</span><span class="val"></span></button>`;
-    }).join("") || `<span class="muted">No repos have activity in this range.</span>`;
-    $("legendNote").textContent = candidates.length ? `${visible().length} of ${candidates.length} shown` : "";
+      row.querySelector<HTMLInputElement>(".cb")!.checked = on;
+      row.classList.toggle("off", !on);
+      row.querySelector<HTMLElement>(".dot")!.style.background = on ? (p.color ?? theme.neutralSeries) : "";
+    }
+    filterPicker();
+    const shown = visible().length, total = candidates.length;
+    const badge = $("reposBadge");
+    badge.textContent = shown === total ? String(total) : `${shown}/${total}`;
+    badge.classList.toggle("partial", shown !== total);
+    $("reposBtn").title = `${shown} of ${total} repos shown`;
+    $("rpCount").textContent = `${shown} of ${total} shown`;
+    $<HTMLInputElement>("idleChk").checked = st.idle;
+    $("idleNote").textContent = idleCount ? `${idleCount} with no commits in range` : "";
+  }
+  function filterPicker() {
+    const norm = (s: string) => s.toLowerCase().replace(/[-_.\s]+/g, "");
+    const q = norm(search.value);
+    let n = 0;
+    for (const row of repoList.querySelectorAll<HTMLElement>(".rp-row")) {
+      row.hidden = !!q && !norm(row.dataset.name!).includes(q);
+      if (!row.hidden) n++;
+    }
+    let empty = repoList.querySelector<HTMLElement>(".rp-nomatch");
+    if (!n && q && candidates.length) {
+      if (!empty) { empty = Object.assign(document.createElement("div"), { className: "rp-empty rp-nomatch" }); repoList.appendChild(empty); }
+      empty.textContent = `No repo matches “${search.value.trim()}”.`;
+    } else empty?.remove();
   }
 
   // ---------------------------------------------------------------- language mix
+  // In fit mode the panel stretches to the chart's height, so list as many languages as fit.
+  let langCap = 8;
+  function fitLangs() {
+    let cap = 8;
+    if (FIT.matches) {
+      const side = document.querySelector<HTMLElement>(".side")!, panel = $("langPanel"), list = $("langs");
+      const gap = parseFloat(getComputedStyle(side).rowGap) || 14;
+      const padB = parseFloat(getComputedStyle(panel).paddingBottom) || 16;
+      const row = list.querySelector<HTMLElement>(".lang-row")?.offsetHeight || 22;
+      const avail = side.getBoundingClientRect().bottom - $("heatPanel").offsetHeight - gap - list.getBoundingClientRect().top - padB;
+      cap = Math.max(4, Math.min(16, Math.floor(avail / row)));
+    }
+    if (cap !== langCap) { langCap = cap; if (view) renderLangs(Math.min(Math.floor(cursorDay()), st.to)); }
+  }
   function renderLangs(day: number) {
     const mix = languageMix(u, visible(), day);
     const total = mix.reduce((s, [, v]) => s + v, 0);
-    const top = mix.slice(0, 7);
-    const rest = mix.slice(7).reduce((s, [, v]) => s + v, 0);
+    const keep = mix.length <= langCap ? mix.length : langCap - 1;
+    const top = mix.slice(0, keep);
+    const rest = mix.slice(keep).reduce((s, [, v]) => s + v, 0);
     if (rest > 0) top.push(["Other", rest]);
     const max = top[0]?.[1] ?? 1;
     $("langSub").textContent = total ? `${fmtInt(total)} lines on ${fmtDate(day)}` : `No code yet on ${fmtDate(day)}`;
@@ -644,6 +798,17 @@ function start(ds: Dataset, user: User | null) {
 
   // ---------------------------------------------------------------- heatmap
   let heatCells: { el: HTMLElement; day: number }[] = [];
+  let heatWeeks = 1;
+  // size cells so the whole range fits the panel's width; very long ranges fall back to scrolling
+  function sizeHeat() {
+    const avail = $("heatScroll").clientWidth;
+    if (!avail) return;
+    const maxC = FIT.matches && innerHeight < 760 ? 13 : 16;
+    const gap = 2;
+    const c = Math.max(6, Math.min(maxC, Math.floor((avail - (heatWeeks - 1) * gap) / heatWeeks)));
+    const wrapEl = $("heatWrap");
+    if (wrapEl.style.getPropertyValue("--c") !== `${c}px`) { wrapEl.style.setProperty("--c", `${c}px`); fitLangs(); }
+  }
   function renderHeatmap() {
     const days = commitsPerDay(u, visible(), st.from, st.to);
     const nz = days.map((d) => d.c).filter((c) => c > 0).sort((a, b) => a - b);
@@ -657,6 +822,7 @@ function start(ds: Dataset, user: User | null) {
     heatCells = [];
     const byDay = new Map(days.map((d) => [d.day, d]));
     let lastMonth = -1;
+    heatWeeks = Math.max(1, Math.floor((st.to - start) / 7) + 1);
     for (let w = start; w <= st.to; w += 7) {
       const labelDay = Math.max(w, st.from);
       const m = new Date(labelDay * 86_400_000).getUTCMonth();
@@ -675,6 +841,7 @@ function start(ds: Dataset, user: User | null) {
     host.querySelectorAll<HTMLElement>(".cell[data-d]").forEach((el) => heatCells.push({ el, day: Number(el.dataset.d) }));
     const total = days.reduce((s, d) => s + d.c, 0);
     $("heatSub").textContent = `${fmtInt(total)} commits over ${fmtInt(days.length)} days`;
+    sizeHeat();
     const sc = host.parentElement!;
     sc.scrollLeft = sc.scrollWidth;
     lastHeatDay = -1;
@@ -700,18 +867,19 @@ function start(ds: Dataset, user: User | null) {
         <td>${Number.isNaN(locEnd) ? "–" : fmtInt(locEnd)}</td><td>${fmtSigned(fmtInt(Math.abs(dl)), dl)}</td>
         <td>${Number.isNaN(p.size[to]) ? "–" : fmtBytes(p.size[to])}</td></tr>`;
     }).join("");
+    $("tSub").textContent = `${fmtDate(st.from)} – ${fmtDate(st.to)} · ${candidates.length} repo${candidates.length === 1 ? "" : "s"}`;
     $("tbl").innerHTML = `<thead><tr><th>Repo</th><th>First commit</th><th>Commits in range</th><th>Commits total</th><th>Lines (end)</th><th>Δ lines in range</th><th>Size (end)</th></tr></thead><tbody>${rows}</tbody>`;
   }
 
   // ---------------------------------------------------------------- exports
   const exportPop = $("exportPop");
-  $("exportBtn").onclick = (e) => { e.stopPropagation(); exportPop.hidden = !exportPop.hidden; pop.hidden = true; };
+  $("exportBtn").onclick = (e) => { e.stopPropagation(); togglePop("exportPop"); };
   const stamp = () => `repo-timelapse-${st.metric}-${fromDay(st.from)}_${fromDay(st.to)}`;
   exportPop.addEventListener("click", async (e) => {
     e.stopPropagation();
     const b = (e.target as HTMLElement).closest<HTMLElement>(".menu-item");
     if (!b) return;
-    exportPop.hidden = true;
+    setPop(null);
     const kind = b.dataset.x!;
     // A paused mid-timeline frame exports as that moment; otherwise export the complete chart.
     const moment = st.view === "animated" && !playing && cursor < lastIndex();
@@ -791,6 +959,8 @@ function start(ds: Dataset, user: User | null) {
 
   // ---------------------------------------------------------------- go
   new ResizeObserver(() => resize()).observe(wrap);
+  new ResizeObserver(() => sizeHeat()).observe($("heatScroll"));
+  FIT.addEventListener("change", () => resize());
   resize();
   recompute(true);
   if (st.view === "animated") {
