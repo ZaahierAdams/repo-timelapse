@@ -196,7 +196,7 @@ type Preset = "auto" | "30d" | "90d" | "ytd" | "12m" | "all" | "custom";
 interface State {
   metric: Metric; mode: Mode; preset: Preset; from: number; to: number;
   log: boolean; total: boolean; idle: boolean; view: ViewKind; hidden: Set<string>; speed: number; loop: boolean;
-  tab: Tab; focus: string | null;
+  tab: Tab; focus: string | null; path: string;
 }
 const PRESETS: { id: Preset; label: string; short?: string }[] = [
   { id: "auto", label: "From first selected repo", short: "From first repo" },
@@ -211,6 +211,9 @@ function resolvePreset(p: Preset, u: Universe, st: State): [number, number] {
   const y = new Date(t * 86_400_000).getUTCFullYear();
   switch (p) {
     case "auto": { // starts on the first commit of the earliest repo that's switched on
+      // zoomed into one repo in a visual view: that repo's own lifetime
+      const focus = st.tab !== "timeline" && st.focus ? u.repos.find((r) => r.name === st.focus) : undefined;
+      if (focus) return [focus.born, t];
       const borns = u.repos.filter((r) => !st.hidden.has(r.name)).map((r) => r.born);
       return [borns.length ? Math.min(...borns) : u.day0, t];
     }
@@ -237,6 +240,7 @@ function readState(u: Universe): State {
     speed: Number(q.get("spd")) || 1, loop: q.get("loop") === "1",
     tab: (TABS.some((t) => t.id === q.get("tab")) ? q.get("tab") : "timeline") as Tab,
     focus: q.get("repo"),
+    path: q.get("repo") ? q.get("path") ?? "" : "",
   };
   if (!PRESETS.some((p) => p.id === st.preset) && st.preset !== "custom") st.preset = "auto";
   if (!SPEEDS.includes(st.speed)) st.speed = 1;
@@ -258,7 +262,7 @@ function writeState(st: State) {
   if (st.speed !== 1) q.set("spd", String(st.speed));
   if (st.loop) q.set("loop", "1");
   if (st.tab !== "timeline") q.set("tab", st.tab);
-  if (st.focus && (st.tab === "codemap" || st.tab === "graph")) q.set("repo", st.focus);
+  if (st.focus && st.tab !== "timeline") { q.set("repo", st.focus); if (st.path) q.set("path", st.path); }
   if (new URLSearchParams(location.search).has("local")) q.set("local", "1");
   const s = q.toString();
   history.replaceState(null, "", location.pathname + (s ? `?${s}` : ""));
@@ -432,7 +436,7 @@ function start(ds: Dataset, user: User | null) {
     </aside>
     <section class="card stage" id="stage" hidden>
       <div class="stage-host" id="stageHost"></div>
-      <div class="stage-hud" id="stageHud"></div>
+      <div class="stage-hud"><nav class="crumbs" id="crumbs" aria-label="Zoom level"></nav><div class="view-hud" id="stageHud"></div></div>
       <div class="stage-legend" id="stageLegend"></div>
       <div class="vtip" id="vtip" hidden></div>
       <div class="stage-loading" id="stageLoading" hidden><span class="spinner"></span>Loading view…</div>
@@ -842,9 +846,47 @@ function start(ds: Dataset, user: User | null) {
     },
     open: (t, repo) => { void setTab(t, repo ?? null); },
     githubUrl: (repo) => (repo ? `${ghBase}/${encodeURIComponent(repo)}` : ghBase),
-    focusRepo: () => st.focus,
-    setFocusRepo: (n) => { st.focus = n; writeState(st); },
+    scope: () => ({ repo: st.focus, path: st.focus ? st.path : "" }),
+    setScope: (repo, path = "") => setScope(repo, path),
   };
+
+  // ---------------------------------------------------------------- zoom level (shared by the visual views)
+  function setScope(repo: string | null, path = "") {
+    const repoChanged = repo !== st.focus;
+    if (!repoChanged && path === st.path) return;
+    st.focus = repo; st.path = repo ? path : "";
+    vtip.hidden = true;
+    renderCrumbs();
+    recompute(false); // the auto range follows the repo you're in
+    // entering a repo in a time-based view replays that repo's own history
+    if (repoChanged && repo && active?.timeAware && st.view === "animated" &&
+        !matchMedia("(prefers-reduced-motion: reduce)").matches) { cursor = 0; holdT = 0; active.setDay(cursorDay(), false); play(); }
+  }
+  function renderCrumbs() {
+    const nav = $("crumbs");
+    const repos = [...u.repos].sort((a, b) => b.born - a.born);
+    const opts = [`<option value="">All repos</option>`, ...repos.map((p) =>
+      `<option value="${esc(p.name)}"${p.name === st.focus ? " selected" : ""}>${esc(p.name)}${p.raw.has_detail === false ? " · no file map yet" : ""}</option>`)];
+    const segs = st.focus && st.path ? st.path.split("/") : [];
+    nav.innerHTML = `
+      <button class="crumb home" data-depth="-1" title="All repos" aria-label="All repos"${st.focus ? "" : " aria-current=\"page\""}>${ICON.repos}</button>
+      <span class="crumb-sep">›</span>
+      <label class="crumb crumb-pick" title="Jump to a repo"><span>${esc(st.focus ?? "All repos")}</span>${ICON.chev}<select id="crumbRepo" aria-label="Repository">${opts.join("")}</select></label>
+      ${segs.map((s, i) => `<span class="crumb-sep">›</span><button class="crumb" data-depth="${i}"${i === segs.length - 1 ? ' aria-current="page"' : ""}>${esc(s)}</button>`).join("")}
+      ${st.focus ? `<button class="crumb up" data-depth="${segs.length - 2}" title="Up one level" aria-label="Up one level">↑</button>` : ""}`;
+  }
+  $("crumbs").addEventListener("change", (e) => {
+    const v = (e.target as HTMLSelectElement).value;
+    setScope(v || null, "");
+  });
+  $("crumbs").addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>("[data-depth]");
+    if (!b) return;
+    if (b.classList.contains("home")) { setScope(null); return; }
+    const segs = st.path ? st.path.split("/") : [];
+    if (b.classList.contains("up")) { if (segs.length) setScope(st.focus, segs.slice(0, -1).join("/")); else setScope(null); return; }
+    setScope(st.focus, segs.slice(0, Number(b.dataset.depth) + 1).join("/"));
+  });
   function moveInk() {
     const b = $("tabs").querySelector<HTMLElement>(`[data-tab="${st.tab}"]`);
     const ink = $("tabs").querySelector<HTMLElement>(".tab-ink")!;
@@ -853,7 +895,7 @@ function start(ds: Dataset, user: User | null) {
     ink.style.transform = `translateX(${b.offsetLeft}px)`;
   }
   async function setTab(t: Tab, focus?: string | null) {
-    if (focus !== undefined) st.focus = focus;
+    if (focus !== undefined) { st.focus = focus; st.path = ""; }
     const changed = t !== st.tab || !active !== (t === "timeline");
     st.tab = t; writeState(st);
     document.body.dataset.tab = t;
@@ -865,6 +907,9 @@ function start(ds: Dataset, user: User | null) {
     if (!changed && active) { active.update(); return; }
     active?.destroy(); active = null;
     viewCtx.hud.innerHTML = ""; viewCtx.legend.innerHTML = ""; vtip.hidden = true;
+    // a repo zoom changes the auto range between the Timeline and the visual views
+    if (st.focus && st.preset === "auto") recompute(false);
+    renderCrumbs();
     const visual = t !== "timeline";
     $("staticNote").textContent = {
       timeline: "Hover the chart for exact values on any day.",

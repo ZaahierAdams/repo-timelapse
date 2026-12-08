@@ -4,7 +4,8 @@
 import ForceGraph3D from "3d-force-graph";
 import { buildTree, langColor, type DirNode } from "../detail";
 import { toDay } from "../data";
-import { compact, declutter, esc, observeSize, type ViewCtx, type VisualView } from "./common";
+import { compact, declutter, esc, observeSize, under, type ViewCtx, type VisualView } from "./common";
+import { subtree } from "./codemap";
 
 interface GN { id: string; name: string; kind: "file" | "dir" | "repo"; repo: string; path: string; lang?: string; loc: number; deg: number; inn: number; out: number; x?: number; y?: number; z?: number }
 interface GL { source: string | GN; target: string | GN; kind: "dep" | "tree" }
@@ -26,10 +27,8 @@ export default function graph(ctx: ViewCtx): VisualView {
 
   let showTree = true;
   ctx.hud.innerHTML = `
-    <div class="hud-row"><select class="hud-select" id="grRepo" aria-label="Repository"></select></div>
     <div class="hud-row"><button class="chip-toggle small" id="grTree" aria-pressed="true"><span class="box"></span>Folder structure</button></div>
     <div class="hud-sub" id="grSub"></div>`;
-  const sel = ctx.hud.querySelector<HTMLSelectElement>("#grRepo")!;
 
   const fg = new ForceGraph3D(el, { controlType: "orbit", rendererConfig: { antialias: true, alpha: true, preserveDrawingBuffer: true } })
     .backgroundColor("#00000000")
@@ -81,28 +80,24 @@ export default function graph(ctx: ViewCtx): VisualView {
     (e.currentTarget as HTMLElement).setAttribute("aria-pressed", String(showTree));
     build();
   });
-  sel.addEventListener("change", () => { ctx.setFocusRepo(sel.value === "*" ? null : sel.value); build(); });
 
   async function build() {
     const my = ++token;
-    const vis = ctx.visible();
+    const sc = ctx.scope();
+    const vis = sc.repo ? ctx.u().repos.filter((p) => p.name === sc.repo) : ctx.visible();
     const det = await ctx.details(vis.map((p) => p.name));
     if (my !== token || disposed) return;
     const avail = vis.filter((p) => det.get(p.name)).map((p) => p.name);
-    // default to the repo with the most import links
-    const best = [...avail].sort((a, b) => det.get(b)!.deps.length - det.get(a)!.deps.length)[0];
-    const focus = ctx.focusRepo();
-    const target = focus && avail.includes(focus) ? focus : best ?? "*";
-    sel.innerHTML = `<option value="*">All selected repos (${avail.length})</option>` + avail.map((n) => `<option value="${esc(n)}">${esc(n)} · ${compact(det.get(n)!.deps.length)} links</option>`).join("");
-    sel.value = target;
     if (!avail.length) {
       fg.graphData({ nodes: [], links: [] });
       empty.hidden = false;
-      empty.innerHTML = `<b>No import graphs yet</b><p>File-level data is collected the next time each repo is pushed to.</p>`;
+      empty.innerHTML = sc.repo
+        ? `<b>No import graph for ${esc(sc.repo)} yet</b><p>It's collected the next time the repo's Repo Timelapse workflow runs.</p>`
+        : `<b>No import graphs yet</b><p>They're collected the next time each repo's workflow runs.</p>`;
       ctx.legend.innerHTML = ""; return;
     }
     empty.hidden = true;
-    const names = target === "*" ? avail : [target];
+    const names = avail;
     nodes = []; links = []; neigh.clear();
     const add = (a: string, b: string) => {
       if (!neigh.has(a)) neigh.set(a, new Set()); if (!neigh.has(b)) neigh.set(b, new Set());
@@ -112,9 +107,12 @@ export default function graph(ctx: ViewCtx): VisualView {
     for (const name of names) {
       const d = det.get(name)!;
       const p = vis.find((r) => r.name === name)!;
-      const { root, files } = buildTree(d, toDay(p.raw.first_day));
+      const tree = buildTree(d, toDay(p.raw.first_day));
+      const root = (sc.repo ? subtree(tree.root, sc.path) : tree.root) ?? tree.root;
+      const files = tree.files.filter((f) => under(f.path, sc.repo ? sc.path : ""));
       const repoId = `r:${name}`;
-      if (names.length > 1 || showTree) nodes.push({ id: repoId, name, kind: "repo", repo: name, path: "", loc: root.loc, deg: 0, inn: 0, out: 0 });
+      const label = sc.repo && sc.path ? sc.path.split("/").pop()! + "/" : name;
+      if (names.length > 1 || showTree) nodes.push({ id: repoId, name: label, kind: "repo", repo: name, path: sc.repo ? sc.path : "", loc: root.loc, deg: 0, inn: 0, out: 0 });
       const fileNode = new Map<number, GN>();
       for (const f of files) {
         const n: GN = { id: `f:${name}/${f.path}`, name: f.name, kind: "file", repo: name, path: f.path, lang: f.lang, loc: f.loc, deg: 0, inn: 0, out: 0 };
@@ -154,7 +152,7 @@ export default function graph(ctx: ViewCtx): VisualView {
     const m = new Map<string, number>();
     for (const n of nodes) if (n.kind === "file" && n.lang) m.set(n.lang, (m.get(n.lang) ?? 0) + 1);
     const top = [...m].sort((a, b) => b[1] - a[1]).slice(0, 8);
-    ctx.legend.innerHTML = `<div class="lg-title">Node size = lines · arrows = imports · drag to orbit, scroll to zoom</div>
+    ctx.legend.innerHTML = `<div class="lg-title">Node size = lines · arrows = imports · click a ${ctx.scope().repo ? "folder" : "repo or folder"} node to zoom in</div>
       <div class="lg-items">${top.map(([l]) => `<span><i style="background:${langColor(l, ctx.dark())}"></i>${esc(l)}</span>`).join("")}</div>`;
   }
 
@@ -192,6 +190,11 @@ export default function graph(ctx: ViewCtx): VisualView {
   });
   fg.onNodeClick((o: object) => {
     const n = o as GN;
+    // repos and folders: zoom the whole view into them
+    if (n.kind !== "file") {
+      const sc = ctx.scope();
+      if (!(n.repo === sc.repo && n.path === sc.path)) { ctx.tip.hide(); ctx.setScope(n.repo, n.path); return; }
+    }
     selected = n; colors();
     const dist = 90;
     const r = Math.hypot(n.x!, n.y!, n.z!) || 1;
