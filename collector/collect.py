@@ -193,6 +193,217 @@ def tree_size(repo: Path, sha: str) -> int:
     return total
 
 
+# ---------------------------------------------------------------- file-level detail
+# Powers the Evolution (Gource-style), Code map (CodeCharta-style) and Graph (import graph) views:
+#   files  : source files at HEAD of the default branch -> [path index, lines, language index, commits]
+#   events : every first-parent commit on the default branch -> [day offset, [path index*3 + op]]
+#            op 0 = added, 1 = modified, 2 = deleted (source files only)
+#   deps   : import links between HEAD files -> [from file index, to file index]
+MAX_FILES = 6000
+MAX_CHANGES = 80_000
+MAX_BLOB = 1_500_000
+DEP_LANGS = {"TypeScript", "JavaScript", "Dart", "Python", "Vue", "Svelte", "Astro", "HTML", "CSS"}
+JS_IMPORT_RE = re.compile(
+    r"""(?:\bimport\s[^'"`;]*?\bfrom\s*|\bexport\s[^'"`;]*?\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)['"]([^'"\n]+)['"]""")
+DART_IMPORT_RE = re.compile(r"""^\s*(?:import|export|part)\s+['"]([^'"]+)['"]""", re.M)
+PY_IMPORT_RE = re.compile(r"""^\s*(?:from\s+(\.*[\w.]*)\s+import\s+([\w*, ()]+)|import\s+([\w.]+))""", re.M)
+HTML_REF_RE = re.compile(r"""<(?:script|link|img)\b[^>]*?\b(?:src|href)\s*=\s*['"]([^'"#?]+)""", re.I)
+CSS_IMPORT_RE = re.compile(r"""@import\s+(?:url\()?\s*['"]?([^'")\s;]+)""")
+RESOLVE_EXTS = ("", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".vue", ".svelte", ".dart", ".py", ".css", ".scss",
+                "/index.ts", "/index.tsx", "/index.js", "/index.jsx", "/__init__.py")
+
+
+def read_blobs(repo: Path, shas: list[str]) -> list[bytes | None]:
+    """Contents of many blobs with one git process."""
+    proc = subprocess.Popen(["git", "-C", str(repo), "cat-file", "--batch"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    out: list[bytes | None] = []
+    try:
+        for sha in shas:
+            proc.stdin.write(sha.encode() + b"\n"); proc.stdin.flush()
+            header = proc.stdout.readline().split()
+            if len(header) < 3:
+                out.append(None); continue
+            size = int(header[2])
+            data = proc.stdout.read(size); proc.stdout.read(1)
+            out.append(data if size <= MAX_BLOB else None)
+    finally:
+        proc.stdin.close(); proc.wait()
+    return out
+
+
+def norm_path(p: str) -> str:
+    parts: list[str] = []
+    for seg in p.split("/"):
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(seg)
+    return "/".join(parts)
+
+
+def import_specs(path: str, lang: str, text: str) -> list[str]:
+    """Repo-relative candidate paths this file imports (external packages are skipped)."""
+    here = path.rsplit("/", 1)[0] if "/" in path else ""
+    out: list[str] = []
+    if lang in ("TypeScript", "JavaScript", "Vue", "Svelte", "Astro"):
+        for m in JS_IMPORT_RE.finditer(text):
+            spec = m.group(1)
+            if spec.startswith("."):
+                out.append(norm_path(f"{here}/{spec}"))
+            elif spec.startswith(("@/", "~/")):  # common src/ alias
+                out += [norm_path(f"src/{spec[2:]}"), norm_path(spec[2:])]
+            elif spec.startswith("/"):
+                out.append(norm_path(spec))
+    elif lang == "Dart":
+        for m in DART_IMPORT_RE.finditer(text):
+            spec = m.group(1)
+            if spec.startswith("dart:"):
+                continue
+            if spec.startswith("package:"):
+                rest = spec.split("/", 1)[1] if "/" in spec else ""
+                out.append("lib/" + rest)  # matched by suffix later (packages may sit in a sub-folder)
+            else:
+                out.append(norm_path(f"{here}/{spec}"))
+    elif lang == "Python":
+        for m in PY_IMPORT_RE.finditer(text):
+            mod = m.group(1) or m.group(3) or ""
+            if mod.startswith("."):
+                dots = len(mod) - len(mod.lstrip("."))
+                base = here.split("/") if here else []
+                base = base[: max(0, len(base) - (dots - 1))]
+                tail = mod.lstrip(".").replace(".", "/")
+                if tail:
+                    out.append(norm_path("/".join(base + [tail])))
+                else:  # from . import a, b
+                    for name in re.findall(r"\w+", m.group(2) or ""):
+                        out.append(norm_path("/".join(base + [name])))
+            elif mod:
+                out.append(mod.replace(".", "/"))
+    elif lang == "HTML":
+        for m in HTML_REF_RE.finditer(text):
+            spec = m.group(1)
+            if "://" not in spec and not spec.startswith("//") and not spec.startswith("data:"):
+                out.append(norm_path(spec if spec.startswith("/") else f"{here}/{spec}"))
+    elif lang == "CSS":
+        for m in CSS_IMPORT_RE.finditer(text):
+            spec = m.group(1)
+            if "://" not in spec:
+                out.append(norm_path(f"{here}/{spec}"))
+    return out
+
+
+def detail(repo: Path, ref: str, first_day: str) -> dict:
+    day0 = dt.date.fromisoformat(first_day)
+    # ---- files at HEAD
+    entries = []
+    for line in git(repo, "ls-tree", "-r", "-l", ref).splitlines():
+        meta, path = line.split("\t", 1)
+        mode, typ, sha, size = meta.split()
+        if typ != "blob" or size == "-":
+            continue
+        lang = language_of(path)
+        if lang:
+            entries.append((path, sha, lang, int(size)))
+    truncated = len(entries) > MAX_FILES
+    if truncated:
+        entries = sorted(entries, key=lambda e: -e[3])[:MAX_FILES]
+    blobs = read_blobs(repo, [e[1] for e in entries])
+
+    paths: list[str] = []
+    pidx: dict[str, int] = {}
+
+    def P(p: str) -> int:
+        i = pidx.get(p)
+        if i is None:
+            i = pidx[p] = len(paths)
+            paths.append(p)
+        return i
+
+    langs: list[str] = []
+    lidx: dict[str, int] = {}
+    files, texts = [], []
+    for (path, _sha, lang, _size), data in zip(entries, blobs):
+        if data is None or b"\0" in data[:8000]:
+            continue
+        loc = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+        if lang not in lidx:
+            lidx[lang] = len(langs); langs.append(lang)
+        files.append([P(path), loc, lidx[lang], 0])
+        texts.append((path, lang, data))
+
+    # ---- per-commit file changes (Gource-style log)
+    # every non-merge commit reachable from the default branch, oldest first (merged PR
+    # branches show their individual commits, as in Gource)
+    log = git(repo, "log", ref, "--no-merges", "--date-order", "--reverse", "--no-renames",
+              "--name-status", "--format=@@%aI")
+    events: list[list] = []
+    changes = 0
+    churn: dict[str, int] = defaultdict(int)
+    cur = None
+    for line in log.splitlines():
+        if line.startswith("@@"):
+            off = max(0, (dt.datetime.fromisoformat(line[2:]).astimezone(TZ).date() - day0).days)
+            cur = [off, []]
+            events.append(cur)
+            continue
+        if not line.strip() or cur is None or changes >= MAX_CHANGES:
+            continue
+        status, _, path = line.partition("\t")
+        op = {"A": 0, "M": 1, "D": 2}.get(status[:1], 1)
+        if not language_of(path):
+            continue
+        cur[1].append(P(path) * 3 + op)
+        churn[path] += 1
+        changes += 1
+    events = sorted((e for e in events if e[1]), key=lambda e: e[0])
+    for f in files:
+        f[3] = churn.get(paths[f[0]], 0)
+
+    # ---- import links between HEAD files
+    by_path = {paths[f[0]]: i for i, f in enumerate(files)}
+    by_noext: dict[str, int] = {}
+    for p, i in by_path.items():
+        stem = p.rsplit(".", 1)[0]
+        by_noext.setdefault(stem, i)
+    deps: set[tuple[int, int]] = set()
+    for i, (path, lang, data) in enumerate(texts):
+        if lang not in DEP_LANGS:
+            continue
+        try:
+            text = data.decode("utf-8", "replace")
+        except Exception:
+            continue
+        for cand in import_specs(path, lang, text):
+            j = None
+            for ext in RESOLVE_EXTS:
+                j = by_path.get(cand + ext)
+                if j is not None:
+                    break
+            if j is None:
+                j = by_noext.get(cand)
+            if j is None and re.search(r"\.(m?jsx?|cjs)$", cand):  # ESM TypeScript imports "./x.js" for x.ts
+                j = by_noext.get(cand.rsplit(".", 1)[0])
+            if j is None and lang in ("Dart", "Python"):  # package-relative: match by suffix
+                for ext in (".dart", ".py", "/__init__.py"):
+                    suffix = "/" + cand + ext
+                    j = next((k for p, k in by_path.items() if p.endswith(suffix) or p == cand + ext), None)
+                    if j is not None:
+                        break
+            if j is not None and j != i:
+                deps.add((i, j))
+        if len(deps) > 40_000:
+            break
+
+    return {
+        "v": 1, "langs": langs, "paths": paths, "files": files, "events": events,
+        "deps": sorted(deps), "truncated": truncated or changes >= MAX_CHANGES,
+    }
+
+
 def tags(repo: Path) -> list[dict]:
     out = git(repo, "for-each-ref", "refs/tags", "--format=%(refname:short)\t%(creatordate:iso-strict)")
     res = []
@@ -233,6 +444,11 @@ def collect_repo(repo: Path, meta: dict) -> dict | None:
     for row in series:
         if row["langs"] is None:
             del row["langs"]
+    try:
+        extra = {"detail": detail(repo, ref, days[0])}
+    except Exception as e:  # file-level views are a bonus; never lose the main stats over them
+        print(f"detail skipped: {type(e).__name__}", file=sys.stderr)
+        extra = {}
     return {
         "name": meta["name"],
         "private": meta.get("private", True),
@@ -246,6 +462,7 @@ def collect_repo(repo: Path, meta: dict) -> dict | None:
         "total_commits": sum(cpd.values()),
         "series": series,
         "tags": tags(repo),
+        **extra,
     }
 
 

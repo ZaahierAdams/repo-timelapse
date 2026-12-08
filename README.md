@@ -30,6 +30,20 @@ There are **no personal access tokens and no secrets**. The ingest function acce
 - **`supabase/`** contains the schema and RPCs (`migrations/`) and the ingest function. Both are deployed to the Nest-app Supabase project. The data sits in its own `repo_stats` schema, which the Supabase API doesn't expose.
 - **`web/`** is a Vite + TypeScript app with a hand-written Canvas renderer, and is deployed to GitHub Pages by `deploy.yml`.
 
+## Views
+
+Five tabs share the same repo selection, date range and playhead:
+
+- **Timeline**: the animated line chart, language mix and daily-commit heatmap.
+- **City** (after [Git City](https://github.com/srizzon/git-city) and CodeCharta): each repo is a building. Height follows the selected metric, width follows lines of code, colour is the main language, and the windows light up when the repo had commits in the last two weeks. Buildings rise on their first commit, and a ring pulses off the roof on each commit day. Click a building for details and links to its Code map, Graph or GitHub page.
+- **Evolution** (after [Gource](https://gource.io/)): you're at the centre, and every repo branches out into its folders and files. Files sprout when added, flash when changed and fade when deleted, with beams from your avatar to whatever was touched. Drag to pan, scroll to zoom, double-click to re-centre.
+- **Code map** (after [CodeCharta](https://codecharta.com/)): a 3D treemap of one repo, or of all selected repos side by side. Folders are plates and files are blocks: footprint = lines, height = times changed (or lines), colour = language, age or hotspots. Files appear as the playhead reaches the day they were added.
+- **Graph** (after Orbis): a 3D import graph. Files are nodes, arrows are imports, and faint branches show the folder structure. Hover to see a file's neighbours, click to fly to it.
+
+Every view exports a PNG snapshot, and the time-based ones can record a video of the whole timelapse. Keys <kbd>1</kbd>–<kbd>5</kbd> switch tabs.
+
+The file-level views use a `detail` block that the collector adds per repo: source files at HEAD (lines, language, commit count), every non-merge commit's added, changed and deleted files, and imports resolved between files (TypeScript/JavaScript, Dart, Python, HTML, CSS). A repo gets it the next time its workflow runs.
+
 ## Features
 
 - Animated line race: lines draw forward behind a moving date cursor, the y-axis rescales smoothly, labels follow each line's tip, and a new repo appears with a pulse on its first commit.
@@ -39,6 +53,7 @@ There are **no personal access tokens and no secrets**. The ingest function acce
 - Playback at 0.25×, 0.5×, 1×, 2×, 4×, 10× and 20×.
 - On desktop the whole dashboard fits one screen: the chart fills the height that's left, with the live language mix and the daily commit heatmap in a column beside it. Smaller screens stack and scroll.
 - Summary tiles, plus a data table (table icon, top right).
+- Stays current on its own: it checks for new pushes every minute while the tab is visible (and whenever you come back to it), and the *Updated …* button in the top bar checks right away. A GitHub icon links to your profile.
 - Exports:
   - PNG (3200×1800) and SVG.
   - CSV of the current view.
