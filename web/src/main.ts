@@ -7,6 +7,24 @@ import {
 } from "./data";
 import { drawFrame, indexFromX, logFloor, yTarget, type FrameOpts, type Layout, type Theme } from "./chart";
 import { bestVideoType, download, exportPNG, exportSVG, recordVideo } from "./export";
+import { clearDetailCache, loadDetails, setDetailFetcher, type RawDetail } from "./detail";
+import type { Tab, ViewCtx, ViewFactory, VisualView } from "./views/common";
+
+// visual views load on demand (three.js etc. only when a 3D view is opened)
+const VIEWS: Record<Exclude<Tab, "timeline">, () => Promise<{ default: ViewFactory }>> = {
+  city: () => import("./views/city"),
+  evolution: () => import("./views/evolution"),
+  codemap: () => import("./views/codemap"),
+  graph: () => import("./views/graph"),
+};
+const TABS: { id: Tab; label: string; hint: string }[] = [
+  { id: "timeline", label: "Timeline", hint: "Line chart of commits, lines and size over time" },
+  { id: "city", label: "City", hint: "Every repo as a building that grows over time" },
+  { id: "evolution", label: "Evolution", hint: "Gource-style: files sprouting and changing, commit by commit" },
+  { id: "codemap", label: "Code map", hint: "CodeCharta-style 3D map of a repo's folders and files" },
+  { id: "graph", label: "Graph", hint: "3D graph of which files import which" },
+];
+const REFRESH_MS = 60_000;
 
 // ---------------------------------------------------------------- config
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || "https://kseznvlerqpdbabnxrja.supabase.co";
@@ -47,6 +65,21 @@ const ICON = {
   table: `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2.5 6.5h11M2.5 9.8h11M6.5 6.5V13" stroke="currentColor" stroke-width="1.4"/></svg>`,
   install: `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="1.5" width="8" height="13" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 4.5v5M6 7.7 8 9.7l2-2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   close: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`,
+  github: `<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>`,
+  refresh: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M13.5 2v3.5H10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  chev: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  image: `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="6" cy="6.3" r="1.3" fill="currentColor"/><path d="m2.5 12 3.8-3.6 2.6 2.4 1.9-1.7 2.7 2.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>`,
+  vector: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13 13 3" stroke="currentColor" stroke-width="1.4"/><rect x="1.5" y="11.5" width="3" height="3" rx=".6" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="11.5" y="1.5" width="3" height="3" rx=".6" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>`,
+  video: `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3.5" width="9.5" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m11 7 3.5-2v6L11 9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>`,
+  csv: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5.5L13 5v8.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M5.5 8.5h5M5.5 11h5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>`,
+  tTimeline: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 13.5h12M3 11l3-4 3 2 4-5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  tCity: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 14h13M3 14V7h3.5v7M6.5 14V3h4v11M10.5 14V8.5H13V14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>`,
+  tEvolution: `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="1.8" fill="currentColor"/><path d="M8 8 3.5 3.5M8 8l5-2M8 8l-1 5.5M8 8l4.5 3.5" stroke="currentColor" stroke-width="1.2"/><circle cx="3" cy="3" r="1.3" fill="currentColor"/><circle cx="13.5" cy="5.6" r="1.3" fill="currentColor"/><circle cx="6.8" cy="14" r="1.3" fill="currentColor"/><circle cx="13" cy="12" r="1.3" fill="currentColor"/></svg>`,
+  tCodemap: `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8.5 1.5v13M8.5 8h6M1.5 10h7M4.8 10v4.5" stroke="currentColor" stroke-width="1.3"/></svg>`,
+  tGraph: `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="4" r="2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="12.5" cy="3.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="11" cy="12.5" r="2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="4" cy="12" r="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.4 4.6 10.9 3.8M4.6 5.8l5.4 5M11.9 5l-.6 5.5M5.4 12l3.6.4" stroke="currentColor" stroke-width="1.2"/></svg>`,
+};
+const TAB_ICON: Record<Tab, string> = {
+  timeline: ICON.tTimeline, city: ICON.tCity, evolution: ICON.tEvolution, codemap: ICON.tCodemap, graph: ICON.tGraph,
 };
 
 // Desktop "fit" layout: chart, language mix and daily commits share one screen, no page scroll.
@@ -111,28 +144,48 @@ addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installProm
 addEventListener("appinstalled", () => { installPrompt = null; syncInstall(); });
 
 // ---------------------------------------------------------------- boot
+const LOCAL = import.meta.env.DEV && new URLSearchParams(location.search).has("local");
+/** Latest dataset (also used by auto-refresh). */
+async function loadDataset(): Promise<Dataset> {
+  if (LOCAL) return (await (await fetch(`${import.meta.env.BASE_URL}__local/stats.json`, { cache: "no-store" })).json()) as Dataset;
+  const res = await sb.rpc("repo_timelapse_get");
+  if (res.error) throw Object.assign(new Error(res.error.message), { code: res.error.code });
+  return (res.data as { data: Dataset }).data;
+}
+/** Cheap "anything new?" probe: the newest upload time. */
+async function dataVersion(): Promise<string | null> {
+  if (LOCAL) return (await loadDataset()).generated_at;
+  const res = await sb.rpc("repo_timelapse_version");
+  return res.error ? null : (res.data as string | null);
+}
+setDetailFetcher(async (names) => {
+  if (LOCAL) {
+    const all = (await (await fetch(`${import.meta.env.BASE_URL}__local/detail.json`)).json()) as Record<string, RawDetail>;
+    return Object.fromEntries(names.map((n) => [n, all[n] ?? null]));
+  }
+  const res = await sb.rpc("repo_timelapse_get_detail", { repo_names: names });
+  if (res.error) throw new Error(res.error.message);
+  return res.data as Record<string, RawDetail>;
+});
+
 async function boot() {
   renderLoading("Checking sign-in…");
-  if (import.meta.env.DEV && new URLSearchParams(location.search).has("local")) {
-    const ds = (await (await fetch(`${import.meta.env.BASE_URL}__local/stats.json`)).json()) as Dataset;
-    return start(ds, null);
-  }
+  if (LOCAL) return start(await loadDataset(), null);
   const { data: { session }, error } = await sb.auth.getSession();
   if (error) return renderSignIn(error.message);
   if (!session) return renderSignIn();
   const email = session.user.email?.toLowerCase();
   if (email !== ALLOWED_EMAIL) return renderDenied(email);
   renderLoading();
-  const res = await sb.rpc("repo_timelapse_get");
-  if (res.error) {
-    if (res.error.code === "42501") return renderDenied(email);
-    return renderError(res.error.message);
+  let ds: Dataset;
+  try { ds = await loadDataset(); } catch (e) {
+    if ((e as { code?: string }).code === "42501") return renderDenied(email);
+    return renderError((e as Error).message);
   }
-  const payload = res.data as { data: Dataset } | null;
-  if (!payload?.data?.repos?.length) return renderError("No stats yet. Push to any repo to send its first stats.");
+  if (!ds?.repos?.length) return renderError("No stats yet. Push to any repo to send its first stats.");
   // tidy the URL after the OAuth redirect
   if (location.search.includes("code=")) history.replaceState(null, "", location.pathname);
-  start(payload.data, session.user);
+  start(ds, session.user);
 }
 sb.auth.onAuthStateChange((evt) => { if (evt === "SIGNED_OUT") renderSignIn(); });
 boot().catch((e) => renderError(String(e?.message ?? e)));
@@ -143,6 +196,7 @@ type Preset = "auto" | "30d" | "90d" | "ytd" | "12m" | "all" | "custom";
 interface State {
   metric: Metric; mode: Mode; preset: Preset; from: number; to: number;
   log: boolean; total: boolean; idle: boolean; view: ViewKind; hidden: Set<string>; speed: number; loop: boolean;
+  tab: Tab; focus: string | null;
 }
 const PRESETS: { id: Preset; label: string; short?: string }[] = [
   { id: "auto", label: "From first selected repo", short: "From first repo" },
@@ -181,6 +235,8 @@ function readState(u: Universe): State {
     // the URL wins (shared links); otherwise the last selection on this browser
     hidden: new Set(q.has("h") ? (q.get("h") ?? "").split(",").filter(Boolean) : loadHidden() ?? firstVisitHidden(u)),
     speed: Number(q.get("spd")) || 1, loop: q.get("loop") === "1",
+    tab: (TABS.some((t) => t.id === q.get("tab")) ? q.get("tab") : "timeline") as Tab,
+    focus: q.get("repo"),
   };
   if (!PRESETS.some((p) => p.id === st.preset) && st.preset !== "custom") st.preset = "auto";
   if (!SPEEDS.includes(st.speed)) st.speed = 1;
@@ -201,6 +257,8 @@ function writeState(st: State) {
   if (st.hidden.size) q.set("h", [...st.hidden].join(","));
   if (st.speed !== 1) q.set("spd", String(st.speed));
   if (st.loop) q.set("loop", "1");
+  if (st.tab !== "timeline") q.set("tab", st.tab);
+  if (st.focus && (st.tab === "codemap" || st.tab === "graph")) q.set("repo", st.focus);
   if (new URLSearchParams(location.search).has("local")) q.set("local", "1");
   const s = q.toString();
   history.replaceState(null, "", location.pathname + (s ? `?${s}` : ""));
@@ -249,8 +307,9 @@ function readTheme(): Theme {
 
 // ---------------------------------------------------------------- the app
 function start(ds: Dataset, user: User | null) {
-  const u = prepare(ds, isDark() ? PALETTE.dark : PALETTE.light);
+  let u = prepare(ds, isDark() ? PALETTE.dark : PALETTE.light);
   const st = readState(u);
+  const ghBase = `https://github.com/${ds.owner || "ZaahierAdams"}`;
   let theme = readTheme();
 
   const avatar = user?.user_metadata?.avatar_url as string | undefined;
@@ -258,8 +317,13 @@ function start(ds: Dataset, user: User | null) {
   <div class="shell">
     <header class="topbar">
       <div class="brand">${ICON.mark}<span>Repo Timelapse</span></div>
+      <nav class="tabs" id="tabs" aria-label="Views">
+        ${TABS.map((t) => `<button class="tab" data-tab="${t.id}" title="${t.hint}">${TAB_ICON[t.id]}<span>${t.label}</span></button>`).join("")}
+        <span class="tab-ink" aria-hidden="true"></span>
+      </nav>
       <div class="spacer"></div>
-      <span class="updated" id="updated"></span>
+      <button class="updated" id="refreshBtn" title="Check for new data">${ICON.refresh}<span id="updated"></span></button>
+      <a class="icon-btn" id="ghLink" href="${ghBase}" target="_blank" rel="noopener" title="Your GitHub profile" aria-label="Open GitHub profile">${ICON.github}</a>
       <button class="icon-btn" id="installBtn" title="Install as an app" aria-label="Install as an app" hidden>${ICON.install}</button>
       <button class="icon-btn" id="tableBtn" title="Data table &amp; how it's measured" aria-label="Open data table" aria-haspopup="dialog">${ICON.table}</button>
       <button class="icon-btn" id="themeBtn" title="Toggle light / dark" aria-label="Toggle theme"></button>
@@ -327,18 +391,24 @@ function start(ds: Dataset, user: User | null) {
         </select>
         <button class="icon-btn loop" id="loopBtn" title="Loop" aria-label="Loop" aria-pressed="false">${ICON.loop}</button>
         <div class="menu">
-          <button class="icon-btn" id="exportBtn" title="Export" aria-label="Export" aria-haspopup="menu">${ICON.download}</button>
-          <div class="popover" id="exportPop" hidden role="menu">
-            <div class="menu-label">Image</div>
-            <button class="menu-item" data-x="png">PNG <small>3200×1800</small></button>
-            <button class="menu-item" data-x="svg">SVG <small>vector</small></button>
-            <div class="menu-sep"></div>
-            <div class="menu-label">Animated video</div>
-            <button class="menu-item" data-x="v169">Landscape 16:9 <small>1920×1080</small></button>
-            <button class="menu-item" data-x="v11">Square 1:1 <small>1080×1080</small></button>
-            <button class="menu-item" data-x="v916">Vertical 9:16 <small>1080×1920</small></button>
-            <div class="menu-sep"></div>
-            <button class="menu-item" data-x="csv">Data (CSV)</button>
+          <button class="export-btn" id="exportBtn" title="Export" aria-haspopup="menu" aria-expanded="false">${ICON.download}<span>Export</span>${ICON.chev}</button>
+          <div class="popover export-pop" id="exportPop" hidden role="menu">
+            <div class="xp-group" data-for="timeline">
+              <div class="menu-label">Image</div>
+              <button class="menu-item" data-x="png">${ICON.image}<span>PNG<small>High-res still · 3200×1800</small></span></button>
+              <button class="menu-item" data-x="svg">${ICON.vector}<span>SVG<small>Vector, for slides and print</small></span></button>
+              <div class="menu-label">Animated video</div>
+              <button class="menu-item" data-x="v169">${ICON.video}<span>Landscape 16:9<small>1920×1080</small></span></button>
+              <button class="menu-item" data-x="v11">${ICON.video}<span>Square 1:1<small>1080×1080</small></span></button>
+              <button class="menu-item" data-x="v916">${ICON.video}<span>Vertical 9:16<small>1080×1920 · stories</small></span></button>
+              <div class="menu-label">Data</div>
+              <button class="menu-item" data-x="csv">${ICON.csv}<span>CSV<small>Values behind the chart</small></span></button>
+            </div>
+            <div class="xp-group" data-for="visual">
+              <div class="menu-label">This view</div>
+              <button class="menu-item" data-x="snap">${ICON.image}<span>Snapshot<small>PNG of what's on screen</small></span></button>
+              <button class="menu-item" data-x="rec" data-time="1">${ICON.video}<span>Record the timelapse<small>Plays from the start and saves a video</small></span></button>
+            </div>
           </div>
         </div>
       </div>
@@ -360,6 +430,14 @@ function start(ds: Dataset, user: User | null) {
         <div class="heat-legend">Less <span class="cell" style="background:var(--heat-0)"></span><span class="cell" style="background:var(--heat-1)"></span><span class="cell" style="background:var(--heat-2)"></span><span class="cell" style="background:var(--heat-3)"></span><span class="cell" style="background:var(--heat-4)"></span> More</div>
       </div>
     </aside>
+    <section class="card stage" id="stage" hidden>
+      <div class="stage-host" id="stageHost"></div>
+      <div class="stage-hud" id="stageHud"></div>
+      <div class="stage-legend" id="stageLegend"></div>
+      <div class="vtip" id="vtip" hidden></div>
+      <div class="stage-loading" id="stageLoading" hidden><span class="spinner"></span>Loading view…</div>
+      <div class="stage-player" id="stagePlayer"></div>
+    </section>
     </div>
   </div>
   <div class="modal-back" id="tableModal" hidden>
@@ -421,9 +499,9 @@ function start(ds: Dataset, user: User | null) {
     if (st.preset === "auto") [st.from, st.to] = resolvePreset("auto", u, st);
     const exists = u.repos.filter((p) => p.born <= st.to);
     // in auto mode the range grows to include whatever is selected, so there are no "idle" repos
-    const active = st.preset === "auto" ? exists : exists.filter(activeInRange);
-    idleCount = exists.length - active.length;
-    candidates = (st.idle ? exists : active).sort((a, b) => a.born - b.born || a.name.localeCompare(b.name));
+    const working = st.preset === "auto" ? exists : exists.filter(activeInRange);
+    idleCount = exists.length - working.length;
+    candidates = (st.idle ? exists : working).sort((a, b) => a.born - b.born || a.name.localeCompare(b.name));
     view = buildView(u, visible(), st.metric, st.mode, st.from, st.to, st.total);
     if (st.view === "static") cursor = lastIndex();
     else if (resetAnim) { cursor = 0; holdT = 0; }
@@ -434,6 +512,7 @@ function start(ds: Dataset, user: User | null) {
     syncControls(); renderKpis(); renderPicker(); renderHeatmap();
     if (!$("tableModal").hidden) renderTable();
     draw(); updateLive(true);
+    if (active) { active.update(); active.setDay(cursorDay(), playing); }
   }
 
   // ---------------------------------------------------------------- drawing
@@ -487,7 +566,8 @@ function start(ds: Dataset, user: User | null) {
       }
     }
     const settling = easeY(dt);
-    draw();
+    if (st.tab === "timeline") draw();
+    else active?.setDay(cursorDay(), playing);
     if (ts - lastUi > 90 || !playing) { updateLive(false); lastUi = ts; }
     if (playing || settling) raf = requestAnimationFrame(loop);
     else { raf = 0; lastTs = 0; }
@@ -551,10 +631,13 @@ function start(ds: Dataset, user: User | null) {
     $<HTMLInputElement>("fromIn").min = fromDay(u.day0); $<HTMLInputElement>("toIn").max = fromDay(u.day1);
     $("themeBtn").innerHTML = isDark() ? ICON.sun : ICON.moon;
     syncPlay();
+    renderUpdated();
+  }
+  function renderUpdated() {
     const upd = new Date(u.generatedAt);
-    const hrs = Math.round((Date.now() - upd.getTime()) / 3_600_000);
-    $("updated").textContent = `Data updated ${hrs < 1 ? "just now" : hrs < 48 ? `${hrs} h ago` : `${Math.round(hrs / 24)} days ago`}`;
-    $("updated").title = upd.toLocaleString();
+    const mins = Math.round((Date.now() - upd.getTime()) / 60_000);
+    $("updated").textContent = `Updated ${mins < 1 ? "just now" : mins < 60 ? `${mins} min ago` : mins < 48 * 60 ? `${Math.round(mins / 60)} h ago` : `${Math.round(mins / 1440)} days ago`}`;
+    $("refreshBtn").title = `Latest push received ${upd.toLocaleString()}. Checks for new data every minute — click to check now.`;
   }
 
   const segHandler = (id: string, fn: (v: string) => void) =>
@@ -685,6 +768,7 @@ function start(ds: Dataset, user: User | null) {
     const pal = isDark() ? PALETTE.dark : PALETTE.light;
     u.repos.forEach((p) => { p.color = p.slot >= 0 ? pal[p.slot] : null; });
     syncControls(); renderPicker(); if (!tableModal.hidden) renderTable(); draw(); updateLive(true);
+    active?.update();
   }
   if (user) $("signOut").onclick = () => sb.auth.signOut();
   syncInstall();
@@ -737,6 +821,120 @@ function start(ds: Dataset, user: User | null) {
     tip.style.left = `${left}px`; tip.style.top = `${top}px`;
   }
 
+  // ---------------------------------------------------------------- views (tabs)
+  let active: VisualView | null = null, mountToken = 0;
+  const stage = $("stage"), vtip = $("vtip"), chartCard = document.querySelector<HTMLElement>(".chart-card")!;
+  const mainEl = document.querySelector<HTMLElement>(".main")!;
+  const viewCtx: ViewCtx = {
+    host: $("stageHost"), hud: $("stageHud"), legend: $("stageLegend"),
+    u: () => u, visible: () => visible(), metric: () => st.metric, range: () => [st.from, st.to],
+    day: () => cursorDay(), playing: () => playing, dark: isDark, owner: u.owner, avatar,
+    details: loadDetails,
+    tip: {
+      show(x, y, html) {
+        vtip.innerHTML = html; vtip.hidden = false;
+        const sw = stage.clientWidth, sh = stage.clientHeight, tw = vtip.offsetWidth, th = vtip.offsetHeight;
+        let left = x + 16; if (left + tw > sw - 6) left = x - tw - 16;
+        vtip.style.left = `${Math.max(6, left)}px`;
+        vtip.style.top = `${Math.max(6, Math.min(sh - th - 6, y - th / 2))}px`;
+      },
+      hide() { vtip.hidden = true; },
+    },
+    open: (t, repo) => { void setTab(t, repo ?? null); },
+    githubUrl: (repo) => (repo ? `${ghBase}/${encodeURIComponent(repo)}` : ghBase),
+    focusRepo: () => st.focus,
+    setFocusRepo: (n) => { st.focus = n; writeState(st); },
+  };
+  function moveInk() {
+    const b = $("tabs").querySelector<HTMLElement>(`[data-tab="${st.tab}"]`);
+    const ink = $("tabs").querySelector<HTMLElement>(".tab-ink")!;
+    if (!b) return;
+    ink.style.width = `${b.offsetWidth}px`;
+    ink.style.transform = `translateX(${b.offsetLeft}px)`;
+  }
+  async function setTab(t: Tab, focus?: string | null) {
+    if (focus !== undefined) st.focus = focus;
+    const changed = t !== st.tab || !active !== (t === "timeline");
+    st.tab = t; writeState(st);
+    document.body.dataset.tab = t;
+    for (const b of $("tabs").querySelectorAll<HTMLElement>(".tab")) {
+      if (b.dataset.tab === t) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+    }
+    moveInk();
+    syncExportMenu();
+    if (!changed && active) { active.update(); return; }
+    active?.destroy(); active = null;
+    viewCtx.hud.innerHTML = ""; viewCtx.legend.innerHTML = ""; vtip.hidden = true;
+    const visual = t !== "timeline";
+    $("staticNote").textContent = {
+      timeline: "Hover the chart for exact values on any day.",
+      city: "Drag to orbit · scroll to zoom · click a building for details",
+      evolution: "Drag to pan · scroll to zoom · double-click to re-centre",
+      codemap: "Drag to orbit · scroll to zoom · hover a block for the file",
+      graph: "",
+    }[t];
+    mainEl.classList.toggle("visual", visual);
+    stage.hidden = !visual;
+    (visual ? $("stagePlayer") : chartCard).appendChild($("player"));
+    if (!visual) { stage.classList.remove("no-time"); resize(); draw(); return; }
+    const my = ++mountToken;
+    $("stageLoading").hidden = false;
+    try {
+      const mod = await VIEWS[t]();
+      if (my !== mountToken) return;
+      const v = await mod.default(viewCtx);
+      if (my !== mountToken) { v.destroy(); return; }
+      active = v;
+      stage.classList.toggle("no-time", !v.timeAware);
+      // time-based views start from the beginning so they build up in front of you
+      if (v.timeAware && st.view === "animated" && !playing && cursor >= lastIndex() &&
+          !matchMedia("(prefers-reduced-motion: reduce)").matches) { cursor = 0; holdT = 0; play(); }
+      v.setDay(cursorDay(), playing);
+    } catch (err) {
+      toast(`Couldn't open this view: ${(err as Error).message}`);
+    } finally {
+      if (my === mountToken) $("stageLoading").hidden = true;
+    }
+  }
+  $("tabs").addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>(".tab");
+    if (b) void setTab(b.dataset.tab as Tab);
+  });
+  addEventListener("resize", moveInk);
+
+  // ---------------------------------------------------------------- auto-refresh
+  let version = Date.parse(u.generatedAt) || 0, refreshing = false;
+  async function refresh(manual: boolean) {
+    if (refreshing) return;
+    refreshing = true;
+    const btn = $("refreshBtn");
+    btn.classList.add("spinning");
+    try {
+      const v = Date.parse((await dataVersion()) ?? "") || 0;
+      if (v && v > version) {
+        const fresh = await loadDataset();
+        version = Date.parse(fresh.generated_at) || v;
+        applyDataset(fresh);
+        toast("New pushes loaded");
+      } else if (manual) toast("You're up to date");
+    } catch {
+      if (manual) toast("Couldn't reach the server — try again in a moment");
+    } finally {
+      refreshing = false;
+      setTimeout(() => btn.classList.remove("spinning"), 400);
+      renderUpdated();
+    }
+  }
+  function applyDataset(fresh: Dataset) {
+    u = prepare(fresh, isDark() ? PALETTE.dark : PALETTE.light);
+    clearDetailCache();
+    pickerKeys = "";
+    recompute(false);
+  }
+  $("refreshBtn").onclick = () => refresh(true);
+  setInterval(() => { if (document.visibilityState === "visible") refresh(false); else renderUpdated(); }, REFRESH_MS);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh(false); });
+
   // keyboard
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
@@ -748,6 +946,7 @@ function start(ds: Dataset, user: User | null) {
     if (!tableModal.hidden) return;
     const tag = (e.target as HTMLElement).tagName;
     if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || e.metaKey || e.ctrlKey) return;
+    if (/^[1-5]$/.test(e.key) && !e.altKey) { void setTab(TABS[Number(e.key) - 1].id); return; }
     if (e.code === "Space" && st.view === "animated") { e.preventDefault(); playing ? pause() : play(); }
     else if (e.key === "Home") { cursor = 0; holdT = 0; yAnim = yTarget(view, 0, st.log); kick(); updateLive(true); }
     else if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && st.view === "animated") {
@@ -967,6 +1166,11 @@ function start(ds: Dataset, user: User | null) {
     if (!b) return;
     setPop(null);
     const kind = b.dataset.x!;
+    if (kind === "snap" || kind === "rec") {
+      try { await (kind === "snap" ? snapshotView() : recordView()); }
+      catch (err) { if ((err as Error).name !== "AbortError") toast((err as Error).message || "Export failed"); }
+      return;
+    }
     // A paused mid-timeline frame exports as that moment; otherwise export the complete chart.
     const moment = st.view === "animated" && !playing && cursor < lastIndex();
     const still = (ctx2: CanvasRenderingContext2D, w: number, h: number) => {
@@ -985,6 +1189,61 @@ function start(ds: Dataset, user: User | null) {
       if ((err as Error).name !== "AbortError") toast((err as Error).message || "Export failed");
     }
   });
+
+  function syncExportMenu() {
+    const visual = st.tab !== "timeline";
+    for (const g of exportPop.querySelectorAll<HTMLElement>(".xp-group")) g.hidden = (g.dataset.for === "visual") !== visual;
+    const rec = exportPop.querySelector<HTMLElement>('[data-x="rec"]')!;
+    rec.hidden = !!active && !active.timeAware;
+  }
+  const viewStamp = () => `repo-timelapse-${st.tab}-${fromDay(Math.min(Math.floor(cursorDay()), st.to))}`;
+  async function snapshotView() {
+    const c = active?.canvas();
+    if (!c) throw new Error("Nothing to capture yet");
+    const blob = await new Promise<Blob | null>((res) => c.toBlob(res, "image/png"));
+    if (!blob) throw new Error("Couldn't capture this view");
+    download(blob, `${viewStamp()}.png`);
+    toast("Snapshot saved");
+  }
+  /** Replays the timelapse from the start and records the view's canvas as it plays. */
+  async function recordView() {
+    const c = active?.canvas();
+    const type = bestVideoType();
+    if (!c || !type) throw new Error("This browser can't record video. Try Chrome, Edge or Safari.");
+    const stream = c.captureStream(60);
+    const rec = new MediaRecorder(stream, { mimeType: type.mime, videoBitsPerSecond: 12_000_000 });
+    const chunks: Blob[] = [];
+    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    const done = new Promise<void>((res) => { rec.onstop = () => res(); });
+    const duration = Math.max(4, (st.to - st.from) / daysPerSecond());
+    const modal = $("modal"), bar = $("mBar");
+    let cancelled = false;
+    modal.hidden = false;
+    $("mTitle").textContent = "Recording this view…";
+    $("mText").textContent = `About ${Math.round(duration + 2)} s. Keep this tab open and visible; you can orbit or zoom while it records.`;
+    $("mCancel").onclick = () => { cancelled = true; pause(); };
+    // the modal sits over the stage; make it see-through so the recording isn't obscured
+    modal.classList.add("recording");
+    st.loop = false; syncControls();
+    cursor = 0; holdT = 0;
+    rec.start(250);
+    play();
+    const t0 = performance.now();
+    await new Promise<void>((res) => {
+      const tickRec = () => {
+        bar.style.width = `${Math.min(100, ((performance.now() - t0) / 1000 / (duration + 2)) * 100)}%`;
+        if (cancelled || (!playing && performance.now() - t0 > 1500)) { setTimeout(res, cancelled ? 0 : 1800); return; }
+        requestAnimationFrame(tickRec);
+      };
+      requestAnimationFrame(tickRec);
+    });
+    rec.stop(); await done;
+    stream.getTracks().forEach((t) => t.stop());
+    modal.hidden = true; modal.classList.remove("recording"); bar.style.width = "0";
+    if (cancelled) return;
+    download(new Blob(chunks, { type: type.mime }), `${viewStamp()}.${type.ext}`);
+    toast("Video saved");
+  }
 
   function exportCSV() {
     const head = ["date", ...view.series.map((s) => s.repo.name), ...(view.total ? ["all_repos"] : [])];
@@ -1049,6 +1308,9 @@ function start(ds: Dataset, user: User | null) {
   FIT.addEventListener("change", () => resize());
   resize();
   recompute(true);
+  void setTab(st.tab);
+  requestAnimationFrame(moveInk);
+  document.fonts?.ready.then(moveInk);
   if (st.view === "animated") {
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) { cursor = lastIndex(); yAnim = yTarget(view, cursor, st.log); draw(); updateLive(true); }
     else play();

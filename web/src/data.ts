@@ -9,6 +9,7 @@ export interface RawRepo {
   name: string; private: boolean; language: string | null; description: string | null;
   created_at: string | null; pushed_at: string | null; archived: boolean; default_branch: string;
   first_day: string; total_commits: number; series: RawRow[]; tags: { name: string; d: string }[];
+  has_detail?: boolean;   // file-level detail exists (fetched separately)
 }
 export interface Dataset { generated_at: string; tz: string; owner: string; repos: RawRepo[] }
 
