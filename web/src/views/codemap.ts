@@ -7,6 +7,13 @@ import { buildTree, langColor, type DirNode, type FileNode, type RawDetail } fro
 import { fmtDate, toDay } from "../data";
 import { compact, declutter, esc, observeSize, squarify, type Rect, type ViewCtx, type VisualView } from "./common";
 
+/** the folder node at `path` inside a tree ("" = root) */
+export function subtree(root: DirNode, path: string): DirNode | null {
+  let d: DirNode | undefined = root;
+  for (const seg of path ? path.split("/") : []) { d = d?.dirs.get(seg); if (!d) return null; }
+  return d ?? null;
+}
+
 const SIZE = 200, PLATE = 0.7, MAX_H = 34;
 type HeightBy = "commits" | "loc";
 type ColorBy = "lang" | "age" | "hot";
@@ -39,7 +46,6 @@ export default function codemap(ctx: ViewCtx): VisualView {
 
   let heightBy: HeightBy = "commits", colorBy: ColorBy = "lang";
   ctx.hud.innerHTML = `
-    <div class="hud-row"><select class="hud-select" id="cmRepo" aria-label="Repository"></select></div>
     <div class="hud-row">
       <div class="mini-seg" id="cmH" aria-label="Height"><button data-v="commits">Height: changes</button><button data-v="loc">Height: lines</button></div>
     </div>
@@ -47,7 +53,6 @@ export default function codemap(ctx: ViewCtx): VisualView {
       <div class="mini-seg" id="cmC" aria-label="Colour"><button data-v="lang">Language</button><button data-v="age">Age</button><button data-v="hot">Hotspots</button></div>
     </div>
     <div class="hud-sub" id="cmSub"></div>`;
-  const sel = ctx.hud.querySelector<HTMLSelectElement>("#cmRepo")!;
 
   let files: Placed[] = [], plates: Plate[] = [];
   let fileMesh: THREE.InstancedMesh | null = null, plateMesh: THREE.InstancedMesh | null = null;
@@ -69,52 +74,51 @@ export default function codemap(ctx: ViewCtx): VisualView {
     const v = (e.target as HTMLElement).closest<HTMLElement>("button")?.dataset.v as ColorBy | undefined;
     if (v) { colorBy = v; setSeg("cmC", v); colorInstances(); legend(); }
   });
-  sel.addEventListener("change", () => { ctx.setFocusRepo(sel.value === "*" ? null : sel.value); build(); });
   setSeg("cmH", heightBy); setSeg("cmC", colorBy);
 
   async function build() {
     const my = ++token;
-    const vis = ctx.visible();
-    const det = await ctx.details(vis.map((p) => p.name));
+    const sc = ctx.scope();
+    const all = ctx.u().repos;
+    const pool = sc.repo ? all.filter((p) => p.name === sc.repo) : ctx.visible();
+    const det = await ctx.details(pool.map((p) => p.name));
     if (my !== token || disposed) return;
-    available = vis.filter((p) => det.get(p.name)).map((p) => p.name);
-    const focus = ctx.focusRepo();
-    const target = focus && available.includes(focus) ? focus : available.length === 1 ? available[0] : "*";
-    sel.innerHTML = `<option value="*">All selected repos (${available.length})</option>` +
-      available.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
-    sel.value = target;
-    const missing = vis.length - available.length;
+    available = pool.filter((p) => det.get(p.name)).map((p) => p.name);
+    const missing = pool.length - available.length;
     if (!available.length) {
       clear();
       empty.hidden = false;
-      empty.innerHTML = `<b>No file maps yet</b><p>File-level data is collected the next time each repo is pushed to.${vis.length ? "" : " Switch some repos on in the Repos picker."}</p>`;
+      empty.innerHTML = sc.repo
+        ? `<b>No file map for ${esc(sc.repo)} yet</b><p>It's collected the next time the repo's Repo Timelapse workflow runs.</p>`
+        : `<b>No file maps yet</b><p>They're collected the next time each repo's workflow runs.${pool.length ? "" : " Switch some repos on in the Repos picker."}</p>`;
       ctx.legend.innerHTML = "";
       return;
     }
     empty.hidden = true;
-    const names = target === "*" ? available : [target];
-    // top level: one district per repo (or the repo's own folders)
-    const trees = names.map((n) => {
-      const p = vis.find((r) => r.name === n)!;
+    const trees = available.map((n) => {
+      const p = all.find((r) => r.name === n)!;
       return { name: n, ...buildTree(det.get(n)!, toDay(p.raw.first_day)) };
     });
     files = []; plates = [];
     const rootRect: Rect = { x: -SIZE / 2, y: -SIZE / 2, w: SIZE, h: SIZE };
-    if (trees.length === 1) placeDir(trees[0].root, trees[0].name, rootRect, 0, 0);
-    else {
+    if (sc.repo) {
+      const sub = subtree(trees[0].root, sc.path);
+      if (!sub) { ctx.setScope(sc.repo, ""); return; }
+      placeDir(sub, trees[0].name, rootRect, 0, 0);
+    } else {
       for (const { rect, v } of squarify(trees.map((t) => ({ w: t.root.loc, v: t })), rootRect)) {
         plates.push({ path: "", repo: v.name, rect: inset(rect, 0.8), y: 0, depth: 0, loc: v.root.loc, name: v.name });
         placeDir(v.root, v.name, inset(rect, 2.2), 1, PLATE);
       }
     }
-    const all = files.map((p) => p.f);
-    maxC = Math.max(1, ...all.map((f) => f.commits));
-    maxL = Math.max(1, ...all.map((f) => f.loc));
-    minBorn = Math.min(...all.map((f) => f.born)); maxBorn = Math.max(minBorn + 1, ...all.map((f) => f.born));
+    const fl = files.map((p) => p.f);
+    maxC = Math.max(1, ...fl.map((f) => f.commits));
+    maxL = Math.max(1, ...fl.map((f) => f.loc));
+    minBorn = Math.min(...fl.map((f) => f.born)); maxBorn = Math.max(minBorn + 1, ...fl.map((f) => f.born));
     makeMeshes();
     frameCamera();
     (ctx.hud.querySelector("#cmSub") as HTMLElement).textContent =
-      `${compact(all.length)} files · ${compact(all.reduce((s, f) => s + f.loc, 0))} lines${missing ? ` · ${missing} repo${missing === 1 ? "" : "s"} without a file map yet` : ""}`;
+      `${compact(fl.length)} files · ${compact(fl.reduce((s, f) => s + f.loc, 0))} lines${missing ? ` · ${missing} repo${missing === 1 ? "" : "s"} without a file map yet` : ""}`;
     legend();
   }
 
@@ -216,7 +220,7 @@ export default function codemap(ctx: ViewCtx): VisualView {
       const m = new Map<string, number>();
       for (const p of files) m.set(p.f.lang, (m.get(p.f.lang) ?? 0) + p.f.loc);
       const top = [...m].sort((a, b) => b[1] - a[1]).slice(0, 8);
-      ctx.legend.innerHTML = `<div class="lg-title">Footprint = lines · height = ${heightBy === "commits" ? "times changed" : "lines"}</div>
+      ctx.legend.innerHTML = `<div class="lg-title">Footprint = lines · height = ${heightBy === "commits" ? "times changed" : "lines"} · click a ${ctx.scope().repo ? "folder" : "repo or folder"} to zoom in</div>
         <div class="lg-items">${top.map(([l]) => `<span><i style="background:${langColor(l, dark)}"></i>${esc(l)}</span>`).join("")}</div>`;
     } else if (colorBy === "age") {
       ctx.legend.innerHTML = `<div class="lg-title">Colour = when the file was added</div>
@@ -249,6 +253,23 @@ export default function codemap(ctx: ViewCtx): VisualView {
     }
   });
   renderer.domElement.addEventListener("pointerleave", () => ctx.tip.hide());
+  // click a district or folder to step into it (a drag orbits instead)
+  let down = { x: 0, y: 0, t: 0 };
+  renderer.domElement.addEventListener("pointerdown", (e) => { down = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+  renderer.domElement.addEventListener("pointerup", (ev) => {
+    if (Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 5 || performance.now() - down.t > 400) return;
+    const r = renderer.domElement.getBoundingClientRect();
+    ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ndc, camera);
+    const h = ray.intersectObjects([fileMesh, plateMesh].filter(Boolean) as THREE.Object3D[], false)[0];
+    if (!h || h.instanceId == null) return;
+    const target = h.object === plateMesh ? plates[h.instanceId]
+      : (() => { const f = files[h.instanceId]; const dir = f.f.path.includes("/") ? f.f.path.slice(0, f.f.path.lastIndexOf("/")) : ""; return { repo: f.repo, path: dir }; })();
+    const sc = ctx.scope();
+    if (target.repo === sc.repo && target.path === sc.path) return;
+    ctx.tip.hide();
+    ctx.setScope(target.repo, target.path);
+  });
 
   const v3 = new THREE.Vector3();
   let lastT = 0;

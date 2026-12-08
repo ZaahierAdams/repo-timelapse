@@ -40,6 +40,12 @@ Five tabs share the same repo selection, date range and playhead:
 - **Code map** (after [CodeCharta](https://codecharta.com/)): a 3D treemap of one repo, or of all selected repos side by side. Folders are plates and files are blocks: footprint = lines, height = times changed (or lines), colour = language, age or hotspots. Files appear as the playhead reaches the day they were added.
 - **Graph** (after Orbis): a 3D import graph. Files are nodes, arrows are imports, and faint branches show the folder structure. Hover to see a file's neighbours, click to fly to it.
 
+**Zooming in.** City, Evolution, Code map and Graph share one zoom level, shown as a breadcrumb at the top left (all repos › repo › folder › …):
+
+- Click a repo or folder to step into it. In City, double-click a building or use **Step inside**. Use ↑ or the breadcrumb to step back out, or the repo name in the breadcrumb to jump straight to any repo.
+- Inside a repo, City's buildings are that repo's folders and files, growing with its commit history. Evolution becomes that repo's own Gource-style replay, and Code map and Graph show just that folder.
+- While you're inside a repo, the "From first selected repo" range starts at that repo's first commit, so its history plays from the beginning.
+
 Every view exports a PNG snapshot, and the time-based ones can record a video of the whole timelapse. Keys <kbd>1</kbd>–<kbd>5</kbd> switch tabs.
 
 The file-level views use a `detail` block that the collector adds per repo: source files at HEAD (lines, language, commit count), every non-merge commit's added, changed and deleted files, and imports resolved between files (TypeScript/JavaScript, Dart, Python, HTML, CSS). A repo gets it the next time its workflow runs.

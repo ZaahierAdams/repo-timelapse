@@ -21,9 +21,13 @@ export interface ViewCtx {
   tip: { show(x: number, y: number, html: string): void; hide(): void };
   open(tab: Tab, repo?: string): void;
   githubUrl(repo?: string): string;
-  focusRepo(): string | null; // repo chosen for the per-repo views
-  setFocusRepo(name: string | null): void;
+  /** what the visual views are zoomed into: everything, one repo, or a folder inside it */
+  scope(): Scope;
+  setScope(repo: string | null, path?: string): void;
 }
+export interface Scope { repo: string | null; path: string }
+/** is `p` inside the folder `dir` ("" = repo root)? */
+export const under = (p: string, dir: string) => !dir || p === dir || p.startsWith(dir + "/");
 
 export interface VisualView {
   /** playhead moved (also called every frame while playing) */

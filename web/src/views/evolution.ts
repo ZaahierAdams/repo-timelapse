@@ -5,11 +5,11 @@
 import { forceLink, forceManyBody, forceRadial, forceSimulation, type Simulation, type SimulationLinkDatum, type SimulationNodeDatum } from "d3-force";
 import { langColor, type RawDetail } from "../detail";
 import { fmtDate, toDay, type Prepared } from "../data";
-import { compact, esc, observeSize, type ViewCtx, type VisualView } from "./common";
+import { compact, esc, observeSize, under, type ViewCtx, type VisualView } from "./common";
 
 type Kind = "root" | "repo" | "dir" | "file";
 interface N extends SimulationNodeDatum {
-  id: string; kind: Kind; name: string; parent: N | null; repo: string; lang?: string; color: string;
+  id: string; kind: Kind; name: string; parent: N | null; repo: string; lang?: string; color: string; path: string;
   flash: number; flashColor: string; dying: number; children: number; r: number;
 }
 type L = SimulationLinkDatum<N> & { source: N; target: N };
@@ -55,7 +55,7 @@ export default function evolution(ctx: ViewCtx): VisualView {
   let langCount = new Map<string, number>();
 
   function mk(kind: Kind, id: string, name: string, parent: N | null, repo: string, color: string): N {
-    const n: N = { id, kind, name, parent, repo, color, flash: 0, flashColor: color, dying: 0, children: 0, r: 2 };
+    const n: N = { id, kind, name, parent, repo, color, path: "", flash: 0, flashColor: color, dying: 0, children: 0, r: 2 };
     if (parent) {
       const a = Math.random() * Math.PI * 2;
       n.x = (parent.x ?? 0) + Math.cos(a) * 6; n.y = (parent.y ?? 0) + Math.sin(a) * 6;
@@ -75,13 +75,16 @@ export default function evolution(ctx: ViewCtx): VisualView {
     }
   }
 
+  // zoomed into a repo (or a folder in it): that node sits at the centre instead of you
+  let scoped = false, prefix = "";
   function repoNode(p: Prepared) {
     let n = byId.get(`r:${p.name}`);
     if (!n) {
-      n = mk("repo", `r:${p.name}`, p.name, root, p.name, p.color ?? "#9aa4b2");
-      n.r = 5;
-      const a = (hash(p.name) % 360) * Math.PI / 180;
-      n.x = Math.cos(a) * 60; n.y = Math.sin(a) * 60;
+      const label = scoped && prefix ? prefix.split("/").pop()! + "/" : p.name;
+      n = mk("repo", `r:${p.name}`, label, scoped ? null : root, p.name, p.color ?? "#9aa4b2");
+      n.r = 5; n.path = scoped ? prefix : "";
+      if (scoped) { n.fx = 0; n.fy = 0; }
+      else { const a = (hash(p.name) % 360) * Math.PI / 180; n.x = Math.cos(a) * 60; n.y = Math.sin(a) * 60; }
     }
     return n;
   }
@@ -89,16 +92,18 @@ export default function evolution(ctx: ViewCtx): VisualView {
     const id = `f:${repo.repo}/${path}`;
     let n = byId.get(id);
     if (n) return n;
-    const parts = path.split("/");
+    const rel = prefix ? path.slice(prefix.length + 1) : path;
+    const parts = rel.split("/");
     let parent = repo;
     for (let i = 0; i < parts.length - 1; i++) {
-      const did = `d:${repo.repo}/${parts.slice(0, i + 1).join("/")}`;
+      const full = (prefix ? prefix + "/" : "") + parts.slice(0, i + 1).join("/");
+      const did = `d:${repo.repo}/${full}`;
       let d = byId.get(did);
-      if (!d) { d = mk("dir", did, parts[i], parent, repo.repo, "#8b949e"); d.r = 1.4; }
+      if (!d) { d = mk("dir", did, parts[i], parent, repo.repo, "#8b949e"); d.r = 1.4; d.path = full; }
       parent = d;
     }
     n = mk("file", id, parts[parts.length - 1], parent, repo.repo, langColor(lang, ctx.dark()));
-    n.lang = lang;
+    n.lang = lang; n.path = path;
     n.r = 2.3;
     langCount.set(lang, (langCount.get(lang) ?? 0) + 1);
     return n;
@@ -124,9 +129,12 @@ export default function evolution(ctx: ViewCtx): VisualView {
     evPtr = 0; processedDay = -Infinity;
   }
 
+  const pool = () => { const sc = ctx.scope(); return sc.repo ? ctx.u().repos.filter((p) => p.name === sc.repo) : ctx.visible(); };
   async function load() {
     const my = ++token;
-    const vis = ctx.visible();
+    const sc = ctx.scope();
+    scoped = !!sc.repo; prefix = sc.repo ? sc.path : "";
+    const vis = pool();
     details = await ctx.details(vis.map((p) => p.name));
     if (my !== token || disposed) return;
     const evs: Ev[] = [];
@@ -148,7 +156,7 @@ export default function evolution(ctx: ViewCtx): VisualView {
 
   /** apply everything up to `to`; animate only the last stretch */
   function advance(to: number, animate: boolean) {
-    const vis = ctx.visible();
+    const vis = pool();
     const byName = new Map(vis.map((p) => [p.name, p]));
     if (to < processedDay) { reset(); animate = false; }
     // repos appear on their first commit
@@ -164,6 +172,7 @@ export default function evolution(ctx: ViewCtx): VisualView {
       const live = animate && e.day >= flashFrom;
       for (const c of e.codes) {
         const path = d.paths[Math.floor(c / 3)], op = c % 3;
+        if (prefix && !under(path, prefix) || path === prefix) continue;
         const id = `f:${e.repo}/${path}`;
         if (op === 2) {
           const n = byId.get(id);
@@ -179,7 +188,7 @@ export default function evolution(ctx: ViewCtx): VisualView {
     // repos without file history pulse on their commit days
     if (animate) {
       const i = Math.floor(to) - ctx.u().day0;
-      for (const p of vis) if (p.commits[i] > 0) { const rn = byId.get(`r:${p.name}`); if (rn && rn.flash < 0.3) { rn.flash = 1; rn.flashColor = "#ffffff"; } }
+      for (const p of vis) if (p.commits[i] > 0 && !scoped) { const rn = byId.get(`r:${p.name}`); if (rn && rn.flash < 0.3) { rn.flash = 1; rn.flashColor = "#ffffff"; } }
     }
     processedDay = to;
     if (touched.length) {
@@ -299,7 +308,7 @@ export default function evolution(ctx: ViewCtx): VisualView {
       if (n.flash > 0.05) { g.strokeStyle = n.flashColor; g.globalAlpha = n.flash; g.lineWidth = 2 * inv; g.beginPath(); g.arc(n.x!, n.y!, r + 6 * (1 - n.flash) + 3, 0, Math.PI * 2); g.stroke(); g.globalAlpha = 1; }
     }
     const hubR = 9 * Math.max(1, inv * 0.7);
-    g.fillStyle = dark ? "#1c2230" : "#dfe3ea"; g.beginPath(); g.arc(0, 0, hubR, 0, Math.PI * 2); g.fill();
+    if (!scoped) { g.fillStyle = dark ? "#1c2230" : "#dfe3ea"; g.beginPath(); g.arc(0, 0, hubR, 0, Math.PI * 2); g.fill(); }
 
     // developer avatar
     const ar = 11 * inv;
@@ -373,7 +382,19 @@ export default function evolution(ctx: ViewCtx): VisualView {
     camT.x = cam.x = w.x - (w.sx - W / 2) / cam.k; camT.y = cam.y = w.y - (w.sy - H / 2) / cam.k;
   }, { passive: false });
   canvas.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y }; canvas.setPointerCapture(e.pointerId); });
-  canvas.addEventListener("pointerup", () => { drag = null; });
+  canvas.addEventListener("pointerup", (e) => {
+    const wasDrag = drag && Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 4;
+    drag = null;
+    if (wasDrag || !hoverN) return;
+    // click a repo or folder to zoom into it; click the centre node to step back out
+    const n = hoverN;
+    if (n.kind === "dir") ctx.setScope(n.repo, n.path);
+    else if (n.kind === "repo") {
+      if (!scoped) ctx.setScope(n.repo, "");
+      else if (prefix) ctx.setScope(n.repo, prefix.includes("/") ? prefix.slice(0, prefix.lastIndexOf("/")) : "");
+      else ctx.setScope(null);
+    }
+  });
   canvas.addEventListener("dblclick", () => { manual = false; });
   canvas.addEventListener("pointermove", (e) => {
     if (drag && (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 3)) {
@@ -390,10 +411,11 @@ export default function evolution(ctx: ViewCtx): VisualView {
     }
     hoverN = best;
     if (!best) { ctx.tip.hide(); return; }
-    const path = best.id.slice(2 + best.repo.length + 1);
+    const path = best.path;
+    canvas.style.cursor = best.kind === "repo" || best.kind === "dir" ? "pointer" : "";
     ctx.tip.show(w.sx, w.sy, best.kind === "repo"
-      ? `<b>${esc(best.name)}</b><div class="tip-row">${best.children} top-level item${best.children === 1 ? "" : "s"} · double-click to re-centre</div>`
-      : `<b>${esc(best.name)}</b><div class="tip-row muted">${esc(best.repo)}/${esc(best.kind === "dir" ? path + "/" : path)}</div>
+      ? `<b>${esc(best.name)}</b><div class="tip-row">${best.children} item${best.children === 1 ? "" : "s"} · ${scoped ? "click to step out" : "click to zoom in"}</div>`
+      : `<b>${esc(best.name)}</b><div class="tip-row muted">${esc(best.repo)}/${esc(best.kind === "dir" ? path + "/" : path)}</div>${best.kind === "dir" ? `<div class="tip-row">click to zoom in</div>` : ""}
          ${best.lang ? `<div class="tip-row"><span class="sw" style="background:${best.color}"></span>${esc(best.lang)}</div>` : ""}`);
   });
   canvas.addEventListener("pointerleave", () => { hoverN = null; ctx.tip.hide(); });

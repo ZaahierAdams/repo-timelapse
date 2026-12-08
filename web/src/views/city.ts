@@ -8,16 +8,73 @@ import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
-import { langColor } from "../detail";
-import { fmtDate, METRIC_LABEL, type Prepared } from "../data";
+import { buildTree, langColor, type FileNode, type RawDetail } from "../detail";
+import { fmtDate, METRIC_LABEL, toDay, type Metric, type Prepared } from "../data";
 import { at, bytes, compact, declutter, esc, mainLang, metricAt, observeSize, recentCommits, type ViewCtx, type VisualView } from "./common";
+import { subtree } from "./codemap";
+
+/** A building: a whole repo, or (zoomed into a repo) one of its folders or files. */
+interface Ent {
+  key: string; name: string; kind: "repo" | "dir" | "file"; repo: string; path: string; born: number; desc?: string | null;
+  metric(m: Metric, day: number): number; loc(day: number): number; changes(day: number): number;
+  recent(day: number, n: number): number; lang(day: number): string | null; activeOn(day: number): boolean;
+  size?(day: number): number;
+}
+
+/** number of sorted values <= x */
+function upTo(a: number[], x: number) { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] <= x) lo = m + 1; else hi = m; } return lo; }
+
+/** the folders and files directly inside `path` of a repo, with their history from the commit log */
+export function folderEnts(repo: Prepared, d: RawDetail, path: string): Ent[] | null {
+  const base = toDay(repo.raw.first_day);
+  const { root } = buildTree(d, base);
+  const sub = subtree(root, path);
+  if (!sub) return null;
+  const kids: { kind: "dir" | "file"; path: string; name: string; files: FileNode[] }[] = [];
+  const collect = (dir: typeof sub, out: FileNode[]) => { out.push(...dir.files); for (const x of dir.dirs.values()) collect(x, out); return out; };
+  for (const dir of sub.dirs.values()) kids.push({ kind: "dir", path: dir.path, name: dir.name + "/", files: collect(dir, []) });
+  for (const f of sub.files) kids.push({ kind: "file", path: f.path, name: f.name, files: [f] });
+  const days = new Map<string, number[]>(kids.map((k) => [k.path, []]));
+  for (const [off, codes] of d.events) {
+    const seen = new Set<string>();
+    for (const c of codes) {
+      const fp = d.paths[Math.floor(c / 3)];
+      if (path && !fp.startsWith(path + "/")) continue;
+      const seg = (path ? fp.slice(path.length + 1) : fp).split("/")[0];
+      const key = path ? `${path}/${seg}` : seg;
+      if (days.has(key) && !seen.has(key)) { seen.add(key); days.get(key)!.push(base + off); }
+    }
+  }
+  return kids.map((k) => {
+    const ch = days.get(k.path)!.sort((a, b) => a - b);
+    const fs = [...k.files].sort((a, b) => a.born - b.born);
+    const born = Math.min(ch[0] ?? Infinity, fs[0]?.born ?? Infinity, Infinity);
+    const locAt = (day: number) => { let s = 0; for (const f of fs) { if (f.born > day) break; s += f.loc; } return s; };
+    const changes = (day: number) => upTo(ch, day);
+    return {
+      key: `${repo.name}/${k.path}`, name: k.name, kind: k.kind, repo: repo.name, path: k.path,
+      born: Number.isFinite(born) ? born : base,
+      metric: (m, day) => (m === "commits" ? changes(day) : locAt(day)),
+      loc: locAt, changes,
+      recent: (day, n) => changes(day) - changes(day - n),
+      lang: (day) => {
+        const by = new Map<string, number>();
+        for (const f of fs) { if (f.born > day) break; by.set(f.lang, (by.get(f.lang) ?? 0) + f.loc); }
+        let best: string | null = null, bv = -1;
+        for (const [l, v] of by) if (v > bv) { bv = v; best = l; }
+        return best ?? fs[0]?.lang ?? null;
+      },
+      activeOn: (day) => changes(day) - changes(day - 1) > 0,
+    } satisfies Ent;
+  });
+}
 
 const PLOT = 12;          // plot size incl. sidewalk
 const MAX_H = 44;         // tallest building
 const LIT_DAYS = 14;      // windows glow if there were commits this recently
 
 interface Bldg {
-  p: Prepared; group: THREE.Group; body: THREE.Mesh; mats: THREE.MeshStandardMaterial[];
+  e: Ent; group: THREE.Group; body: THREE.Mesh; mats: THREE.MeshStandardMaterial[];
   tex: THREE.CanvasTexture; x: number; z: number; h: number; fw: number; targetH: number; targetFw: number;
   glow: number; lang: string | null; lastPulseDay: number; label: HTMLDivElement;
 }
@@ -84,6 +141,9 @@ export default function city(ctx: ViewCtx): VisualView {
   const labels = document.createElement("div");
   labels.className = "city-labels";
   host.appendChild(labels);
+  const empty = document.createElement("div");
+  empty.className = "view-empty"; empty.hidden = true;
+  host.appendChild(empty);
   const info = document.createElement("div");
   info.className = "view-card";
   info.hidden = true;
@@ -133,15 +193,49 @@ export default function city(ctx: ViewCtx): VisualView {
     return pts;
   }
 
-  function rebuild() {
-    const u = ctx.u(), vis = ctx.visible(), [, to] = ctx.range();
-    const order = [...vis].sort((a, b) => at(u, b, b.loc, to) - at(u, a, a.loc, to) || a.born - b.born);
+  const repoEnt = (p: Prepared): Ent => {
+    const u = ctx.u();
+    return {
+      key: p.name, name: p.name, kind: "repo", repo: p.name, path: "", born: p.born, desc: p.raw.description,
+      metric: (m, d) => metricAt(u, p, m, d), loc: (d) => at(u, p, p.loc, d), changes: (d) => at(u, p, p.cumCommits, d),
+      recent: (d, n) => recentCommits(u, p, d, n), lang: (d) => mainLang(p, d),
+      activeOn: (d) => p.commits[Math.floor(d) - u.day0] > 0, size: (d) => at(u, p, p.size, d),
+    };
+  };
+  let scopeKey = "", tok = 0;
+  /** what to build: every selected repo, or the folders/files inside the repo you've stepped into */
+  async function entities(): Promise<Ent[] | string> {
+    const sc = ctx.scope();
+    if (!sc.repo) return ctx.visible().map(repoEnt);
+    const p = ctx.u().repos.find((r) => r.name === sc.repo);
+    if (!p) return "That repo isn't in the data.";
+    const d = (await ctx.details([p.name])).get(p.name);
+    if (!d) return `No file map for ${p.name} yet. It's collected the next time the repo's Repo Timelapse workflow runs.`;
+    const ents = folderEnts(p, d, sc.path);
+    if (!ents) { ctx.setScope(sc.repo, ""); return []; }
+    return ents;
+  }
+  async function rebuild() {
+    const my = ++tok;
+    const got = await entities();
+    if (my !== tok || disposed) return;
+    const sc = ctx.scope();
+    const key = `${sc.repo ?? ""}|${sc.path}`;
+    if (key !== scopeKey) { // new zoom level: start fresh and re-frame
+      for (const b of bldgs.values()) { city.remove(b.group); b.label.remove(); b.tex.dispose(); }
+      bldgs.clear(); selected = null; info.hidden = true; firstFrame = true; scopeKey = key;
+    }
+    empty.hidden = typeof got !== "string";
+    if (typeof got === "string") { empty.innerHTML = `<b>Nothing to build here yet</b><p>${esc(got)}</p>`; }
+    const ents = typeof got === "string" ? [] : got;
+    const [, to] = ctx.range();
+    const order = [...ents].sort((a, b) => b.loc(to) - a.loc(to) || a.born - b.born || a.name.localeCompare(b.name));
     const pts = spiral(order.length);
-    const keep = new Set(order.map((p) => p.name));
+    const keep = new Set(order.map((e) => e.key));
     for (const [name, b] of bldgs) if (!keep.has(name)) { city.remove(b.group); b.label.remove(); b.tex.dispose(); bldgs.delete(name); }
     plots.clear();
     let maxR = 1;
-    order.forEach((p, i) => {
+    order.forEach((e, i) => {
       const [gx, gz] = pts[i];
       const x = gx * PLOT, z = gz * PLOT;
       maxR = Math.max(maxR, Math.hypot(x, z));
@@ -149,7 +243,7 @@ export default function city(ctx: ViewCtx): VisualView {
       plot.position.set(x, 0.12, z);
       plot.receiveShadow = true;
       plots.add(plot);
-      let b = bldgs.get(p.name);
+      let b = bldgs.get(e.key);
       if (!b) {
         const tex = new THREE.CanvasTexture(winCanvas);
         tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
@@ -160,18 +254,18 @@ export default function city(ctx: ViewCtx): VisualView {
         geo.translate(0, 0.5, 0);
         const body = new THREE.Mesh(geo, mats);
         body.castShadow = true; body.receiveShadow = true;
-        body.userData.name = p.name;
+        body.userData.name = e.key;
         const group = new THREE.Group();
         group.add(body);
         city.add(group);
         const label = document.createElement("div");
         label.className = "city-label";
-        label.textContent = p.name;
+        label.textContent = e.name;
         labels.appendChild(label);
-        b = { p, group, body, mats, tex, x, z, h: 0, fw: 0, targetH: 0, targetFw: 0, glow: 0, lang: null, lastPulseDay: -1, label };
-        bldgs.set(p.name, b);
+        b = { e, group, body, mats, tex, x, z, h: 0, fw: 0, targetH: 0, targetFw: 0, glow: 0, lang: null, lastPulseDay: -1, label };
+        bldgs.set(e.key, b);
       }
-      b.p = p; b.x = x; b.z = z;
+      b.e = e; b.x = x; b.z = z;
       b.group.position.set(x, 0.25, z);
     });
     extent = maxR + PLOT;
@@ -181,38 +275,40 @@ export default function city(ctx: ViewCtx): VisualView {
     sun.shadow.camera.right = sun.shadow.camera.top = extent * 1.2;
     sun.shadow.camera.far = extent * 5;
     sun.shadow.camera.updateProjectionMatrix();
-    if (firstFrame) frame();
+    if (firstFrame) { frame(); firstFrame = false; }
     palette();
     targets(true);
+    legend();
   }
 
   function frame() {
-    const r = extent;
+    // small districts (inside a repo) still need room for the tallest towers
+    const r = Math.max(extent, MAX_H * 1.7);
     camera.position.set(r * 0.95, r * 0.8 + 34, r * 1.05);
-    controls.target.set(0, 6, 0);
+    controls.target.set(0, extent < MAX_H * 1.7 ? 14 : 6, 0);
     controls.maxDistance = r * 5;
     controls.update();
   }
 
   // target sizes for the playhead day; maxima from the end of the range so the city grows into its final shape
   function targets(snap = false) {
-    const u = ctx.u(), m = ctx.metric(), [, to] = ctx.range();
+    const m = ctx.metric(), [, to] = ctx.range();
     const list = [...bldgs.values()];
-    const maxM = Math.max(1, ...list.map((b) => metricAt(u, b.p, m, to)));
-    const maxL = Math.max(1, ...list.map((b) => at(u, b.p, b.p.loc, to)));
+    const maxM = Math.max(1, ...list.map((b) => b.e.metric(m, to)));
+    const maxL = Math.max(1, ...list.map((b) => b.e.loc(to)));
     for (const b of list) {
-      const alive = b.p.born <= day;
-      const v = metricAt(u, b.p, m, day), loc = at(u, b.p, b.p.loc, day);
+      const alive = b.e.born <= day;
+      const v = b.e.metric(m, day), loc = b.e.loc(day);
       b.targetH = alive ? 1.2 + MAX_H * Math.sqrt(v / maxM) : 0;
       b.targetFw = alive ? 2.6 + (PLOT - 4.6 - 2.6) * Math.sqrt(loc / maxL) : 0;
-      b.lang = mainLang(b.p, day);
-      const lit = alive ? Math.min(1, recentCommits(u, b.p, day, LIT_DAYS) / 6) : 0;
+      b.lang = b.e.lang(day);
+      const lit = alive ? Math.min(1, b.e.recent(day, LIT_DAYS) / (b.e.kind === "repo" ? 6 : 3)) : 0;
       b.glow = lit;
       if (snap) { b.h = b.targetH; b.fw = b.targetFw; }
       styleBuilding(b);
       // commits today → a ring pulses off the roof
       const today = Math.floor(day);
-      if (playing && alive && b.lastPulseDay !== today && b.p.commits[today - u.day0] > 0) {
+      if (playing && alive && b.lastPulseDay !== today && b.e.activeOn(today)) {
         b.lastPulseDay = today;
         pulse(b);
       }
@@ -239,17 +335,21 @@ export default function city(ctx: ViewCtx): VisualView {
     const hit = ray.intersectObjects([...bldgs.values()].map((b) => b.body), false)[0];
     return hit ? bldgs.get(hit.object.userData.name) ?? null : null;
   }
+  function statsHtml(b: Bldg) {
+    const d = Math.min(Math.floor(day), ctx.range()[1]);
+    const what = b.e.kind === "repo" ? "commits" : "changes";
+    return `<div class="tip-grid"><span>${b.e.kind === "repo" ? "Commits" : "Times changed"}</span><b>${compact(b.e.changes(d))}</b>
+      <span>Lines</span><b>${compact(b.e.loc(d))}</b>${b.e.size ? `<span>Size</span><b>${bytes(b.e.size(d))}</b>` : ""}
+      <span>Last 2 weeks</span><b>${b.e.recent(d, LIT_DAYS)} ${what}</b></div>`;
+  }
   function tipHtml(b: Bldg) {
-    const u = ctx.u(), d = Math.min(Math.floor(day), ctx.range()[1]);
-    return `<b>${esc(b.p.name)}</b>
+    return `<b>${esc(b.e.name)}</b>${b.e.kind !== "repo" ? `<div class="tip-row muted">${esc(b.e.repo)}/${esc(b.e.path)}</div>` : ""}
       <div class="tip-row"><span class="sw" style="background:${langColor(b.lang, ctx.dark())}"></span>${esc(b.lang ?? "—")}</div>
-      <div class="tip-grid"><span>Commits</span><b>${compact(at(u, b.p, b.p.cumCommits, d))}</b>
-      <span>Lines</span><b>${compact(at(u, b.p, b.p.loc, d))}</b><span>Size</span><b>${bytes(at(u, b.p, b.p.size, d))}</b>
-      <span>Last 2 weeks</span><b>${recentCommits(u, b.p, d, LIT_DAYS)} commits</b></div>`;
+      ${statsHtml(b)}${b.e.kind !== "file" ? `<div class="tip-row muted">Double-click to step inside</div>` : ""}`;
   }
   const onMove = (ev: PointerEvent) => {
     const b = pick(ev);
-    hovered = b?.p.name ?? null;
+    hovered = b?.e.key ?? null;
     renderer.domElement.style.cursor = b ? "pointer" : "";
     if (b) { const r = host.getBoundingClientRect(); ctx.tip.show(ev.clientX - r.left, ev.clientY - r.top, tipHtml(b)); }
     else ctx.tip.hide();
@@ -259,8 +359,10 @@ export default function city(ctx: ViewCtx): VisualView {
   const onUp = (ev: PointerEvent) => {
     if (performance.now() - downAt > 250) return; // a drag, not a click
     const b = pick(ev);
-    select(b?.p.name ?? null);
+    select(b?.e.key ?? null);
   };
+  const enter = (b: Bldg) => { if (b.e.kind !== "file") { ctx.tip.hide(); ctx.setScope(b.e.repo, b.e.kind === "repo" ? "" : b.e.path); } };
+  renderer.domElement.addEventListener("dblclick", (ev) => { const b = pick(ev as PointerEvent); if (b) enter(b); });
   renderer.domElement.addEventListener("pointermove", onMove);
   renderer.domElement.addEventListener("pointerleave", () => { hovered = null; ctx.tip.hide(); });
   renderer.domElement.addEventListener("pointerdown", onDown);
@@ -270,23 +372,25 @@ export default function city(ctx: ViewCtx): VisualView {
     selected = name;
     const b = name ? bldgs.get(name) : null;
     if (!b) { info.hidden = true; return; }
-    const u = ctx.u(), d = Math.min(Math.floor(day), ctx.range()[1]);
+    const e = b.e;
     info.hidden = false;
     info.innerHTML = `
-      <div class="vc-head"><span class="sw" style="background:${langColor(b.lang, ctx.dark())}"></span><b>${esc(b.p.name)}</b>
+      <div class="vc-head"><span class="sw" style="background:${langColor(b.lang, ctx.dark())}"></span><b>${esc(e.name)}</b>
         <button class="vc-x" aria-label="Close">×</button></div>
-      ${b.p.raw.description ? `<p class="vc-desc">${esc(b.p.raw.description)}</p>` : ""}
-      <div class="tip-grid"><span>First commit</span><b>${fmtDate(b.p.born)}</b>
-        <span>Commits</span><b>${compact(at(u, b.p, b.p.cumCommits, d))}</b>
-        <span>Lines</span><b>${compact(at(u, b.p, b.p.loc, d))}</b><span>Size</span><b>${bytes(at(u, b.p, b.p.size, d))}</b></div>
+      ${e.kind !== "repo" ? `<p class="vc-desc">${esc(e.repo)}/${esc(e.path)}</p>` : e.desc ? `<p class="vc-desc">${esc(e.desc)}</p>` : ""}
+      <div class="tip-grid"><span>${e.kind === "repo" ? "First commit" : "Added"}</span><b>${fmtDate(e.born)}</b></div>
+      ${statsHtml(b)}
       <div class="vc-actions">
-        <button class="btn small" data-go="codemap">Code map</button>
-        <button class="btn small" data-go="graph">Graph</button>
-        <a class="btn small ghost" href="${ctx.githubUrl(b.p.name)}" target="_blank" rel="noopener">GitHub ↗</a>
+        ${e.kind !== "file" ? `<button class="btn small" data-go="enter">Step inside</button>` : ""}
+        ${e.kind === "repo" ? `<button class="btn small ghost" data-go="codemap">Code map</button><button class="btn small ghost" data-go="graph">Graph</button>` : ""}
+        <a class="btn small ghost" href="${ctx.githubUrl(e.repo)}${e.kind === "repo" ? "" : `/${e.kind === "dir" ? "tree" : "blob"}/HEAD/${e.path.split("/").map(encodeURIComponent).join("/")}`}" target="_blank" rel="noopener">GitHub ↗</a>
       </div>`;
     info.querySelector(".vc-x")!.addEventListener("click", () => select(null));
     info.querySelectorAll<HTMLElement>("[data-go]").forEach((el) =>
-      el.addEventListener("click", () => ctx.open(el.dataset.go as "codemap" | "graph", b.p.name)));
+      el.addEventListener("click", () => {
+        if (el.dataset.go === "enter") enter(b);
+        else ctx.open(el.dataset.go as "codemap" | "graph", e.repo);
+      }));
     if (fly) { flyTo.set(b.x, Math.max(6, b.targetH * 0.5), b.z); flying = 1.2; }
   }
   const flyTo = new THREE.Vector3();
@@ -297,7 +401,7 @@ export default function city(ctx: ViewCtx): VisualView {
     const r = host.getBoundingClientRect();
     // priority: hovered, selected, then tallest
     const list = [...bldgs.values()].filter((b) => b.h > 0.5)
-      .sort((a, b) => Number(b.p.name === hovered) - Number(a.p.name === hovered) || Number(b.p.name === selected) - Number(a.p.name === selected) || b.h - a.h);
+      .sort((a, b) => Number(b.e.key === hovered) - Number(a.e.key === hovered) || Number(b.e.key === selected) - Number(a.e.key === selected) || b.h - a.h);
     const cap = r.width < 640 ? 6 : 14;
     const items: { el: HTMLElement; x: number; y: number }[] = [];
     for (const b of bldgs.values()) b.label.hidden = true;
@@ -305,7 +409,7 @@ export default function city(ctx: ViewCtx): VisualView {
       tmp.set(b.x, b.h + 1.2, b.z).project(camera);
       if (tmp.z >= 1 || Math.abs(tmp.x) > 1.05 || Math.abs(tmp.y) > 1.05) continue;
       b.label.hidden = false;
-      b.label.classList.toggle("on", b.p.name === hovered || b.p.name === selected);
+      b.label.classList.toggle("on", b.e.key === hovered || b.e.key === selected);
       items.push({ el: b.label, x: (tmp.x + 1) / 2 * r.width, y: (1 - tmp.y) / 2 * r.height - 4 });
     }
     declutter(items);
@@ -314,20 +418,21 @@ export default function city(ctx: ViewCtx): VisualView {
   function hud() {
     const [, to] = ctx.range();
     const d = Math.min(Math.floor(day), to);
-    const u = ctx.u();
-    const alive = [...bldgs.values()].filter((b) => b.p.born <= d);
-    const lit = alive.filter((b) => recentCommits(u, b.p, d, LIT_DAYS) > 0).length;
+    const alive = [...bldgs.values()].filter((b) => b.e.born <= d);
+    const lit = alive.filter((b) => b.e.recent(d, LIT_DAYS) > 0).length;
     (ctx.hud.querySelector("#cityDate") as HTMLElement).textContent = fmtDate(d);
     (ctx.hud.querySelector("#citySub") as HTMLElement).textContent =
       `${alive.length} building${alive.length === 1 ? "" : "s"} · ${lit} lit up`;
   }
 
   function legend() {
-    const u = ctx.u(), d = Math.min(Math.floor(day), ctx.range()[1]);
+    const d = Math.min(Math.floor(day), ctx.range()[1]);
     const langs = new Map<string, number>();
-    for (const b of bldgs.values()) if (b.p.born <= d && b.lang) langs.set(b.lang, (langs.get(b.lang) ?? 0) + at(u, b.p, b.p.loc, d));
+    for (const b of bldgs.values()) if (b.e.born <= d && b.lang) langs.set(b.lang, (langs.get(b.lang) ?? 0) + b.e.loc(d));
     const top = [...langs].sort((a, b) => b[1] - a[1]).slice(0, 8);
-    ctx.legend.innerHTML = `<div class="lg-title">Height = ${METRIC_LABEL[ctx.metric()].toLowerCase()} · width = lines · lit = commits in last 2 weeks</div>
+    const inRepo = !!ctx.scope().repo;
+    const h = inRepo ? (ctx.metric() === "commits" ? "times changed" : "lines") : METRIC_LABEL[ctx.metric()].toLowerCase();
+    ctx.legend.innerHTML = `<div class="lg-title">Height = ${h} · width = lines · lit = ${inRepo ? "changed" : "commits"} in last 2 weeks · double-click to step inside</div>
       <div class="lg-items">${top.map(([l]) => `<span><i style="background:${langColor(l, ctx.dark())}"></i>${esc(l)}</span>`).join("")}</div>`;
   }
 
@@ -347,7 +452,7 @@ export default function city(ctx: ViewCtx): VisualView {
         b.body.scale.set(b.fw, b.h, b.fw);
         b.tex.repeat.set(Math.max(1, Math.round(b.fw / 3.2)), Math.max(1, Math.round(b.h / 5)));
         const night = ctx.dark() ? 1 : 0.25;
-        const boost = b.p.name === hovered || b.p.name === selected ? 0.5 : 0;
+        const boost = b.e.key === hovered || b.e.key === selected ? 0.5 : 0;
         for (const [i, m] of b.mats.entries()) if (i !== 2 && i !== 3) m.emissiveIntensity = (0.04 + b.glow * 0.75 + boost) * night;
       }
     }
@@ -381,8 +486,7 @@ export default function city(ctx: ViewCtx): VisualView {
   }
   const unobserve = observeSize(host, resize);
   resize();
-  rebuild();
-  firstFrame = false;
+  void rebuild();
   legend();
   raf = requestAnimationFrame(loop);
 
@@ -393,7 +497,7 @@ export default function city(ctx: ViewCtx): VisualView {
       day = d; playing = isPlaying;
       if (changed) { targets(); legend(); if (selected) select(selected, false); }
     },
-    update() { rebuild(); legend(); },
+    update() { void rebuild(); },
     resize,
     destroy() {
       disposed = true; cancelAnimationFrame(raf); unobserve();
@@ -405,7 +509,7 @@ export default function city(ctx: ViewCtx): VisualView {
         if (Array.isArray(mat)) mat.forEach((x) => x.dispose()); else mat?.dispose();
       });
       for (const b of bldgs.values()) b.tex.dispose();
-      renderer.domElement.remove(); labels.remove(); info.remove();
+      renderer.domElement.remove(); labels.remove(); info.remove(); empty.remove();
     },
     canvas: () => renderer.domElement,
   };
