@@ -1,7 +1,7 @@
 // Repo Timelapse service worker: makes the app installable and opens instantly.
 // Only this site's own files are cached. Supabase (sign-in and the stats) is a different
 // origin and always goes straight to the network, so private data is never stored here.
-const CACHE = "rt-shell-v1";
+const CACHE = "rt-shell-v2";
 const SHELL = ["./", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {

@@ -52,6 +52,23 @@ export default function evolution(ctx: ViewCtx): VisualView {
   if (ctx.avatar) { avatar.crossOrigin = "anonymous"; avatar.referrerPolicy = "no-referrer"; avatar.onload = () => { avatarOk = true; }; avatar.src = ctx.avatar; }
   let token = 0;
   let noDetail: string[] = [];
+  // effects (world-space sparks and shockwaves, screen-space flash and shake)
+  interface Spark { x: number; y: number; vx: number; vy: number; life: number; max: number; color: string; r: number }
+  const sparks: Spark[] = [];
+  const waves: { x: number; y: number; t: number; max: number; color: string; r1: number }[] = [];
+  const floats: { x: number; y: number; t: number; text: string; color: string }[] = [];
+  const trail: { x: number; y: number }[] = [];
+  let shakeA = 0, flashA = 0, flashC = "#ffffff", activity = 0, activityPop = 0;
+  const stars = Array.from({ length: 260 }, () => ({ x: Math.random(), y: Math.random(), z: 0.15 + Math.random() * 0.85, tw: Math.random() * 6.28 }));
+  const reduced = () => ctx.reducedMotion();
+  function spray(x: number, y: number, color: string, n: number, speed: number) {
+    if (reduced() || sparks.length > 1400) return;
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, v = (speed * (0.3 + Math.random() * 0.7)) / cam.k;
+      sparks.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0, max: 0.5 + Math.random() * 0.7, color, r: 1 + Math.random() * 1.8 });
+    }
+  }
+  const panOf = (wx: number) => Math.max(-0.8, Math.min(0.8, ((wx - cam.x) * cam.k) / Math.max(1, W / 2)));
   let langCount = new Map<string, number>();
 
   function mk(kind: Kind, id: string, name: string, parent: N | null, repo: string, color: string): N {
@@ -160,7 +177,12 @@ export default function evolution(ctx: ViewCtx): VisualView {
     const byName = new Map(vis.map((p) => [p.name, p]));
     if (to < processedDay) { reset(); animate = false; }
     // repos appear on their first commit
-    for (const p of vis) if (p.born <= to && !byId.has(`r:${p.name}`)) repoNode(p);
+    const bornNow: { n: N; p: Prepared }[] = [];
+    for (const p of vis) if (p.born <= to && !byId.has(`r:${p.name}`)) {
+      const n = repoNode(p);
+      if (animate && p.born >= Math.floor(to) - 1) bornNow.push({ n, p });
+    }
+    let nAdd = 0, nMod = 0, nDel = 0;
     for (const n of [...nodes]) if (n.kind === "repo" && (!byName.has(n.repo) || byName.get(n.repo)!.born > to)) removeRepo(n.repo);
     const flashFrom = animate ? Math.floor(to) - 1 : Infinity;
     let touched: N[] = [];
@@ -176,12 +198,19 @@ export default function evolution(ctx: ViewCtx): VisualView {
         const id = `f:${e.repo}/${path}`;
         if (op === 2) {
           const n = byId.get(id);
-          if (n) { if (live) { n.dying = 1; n.flash = 1; n.flashColor = DEL; touched.push(n); } else removeFile(n); }
+          if (n) {
+            if (live) { n.dying = 1; n.flash = 1; n.flashColor = DEL; touched.push(n); nDel++; spray(n.x ?? 0, n.y ?? 0, DEL, 5, 70); }
+            else removeFile(n);
+          }
           continue;
         }
+        const isNew = !byId.has(id);
         const n = fileNode(rn, path, langOf(e.repo, d, path));
         n.dying = 0;
-        if (live) { n.flash = 1; n.flashColor = op === 0 ? ADD : MOD; touched.push(n); }
+        if (live) {
+          n.flash = 1; n.flashColor = op === 0 ? ADD : MOD; touched.push(n);
+          if (op === 0 || isNew) { nAdd++; spray(n.x ?? 0, n.y ?? 0, n.color, 7, 120); } else nMod++;
+        }
       }
       if (live) { rn.flash = 1; rn.flashColor = "#ffffff"; }
     }
@@ -191,6 +220,25 @@ export default function evolution(ctx: ViewCtx): VisualView {
       for (const p of vis) if (p.commits[i] > 0 && !scoped) { const rn = byId.get(`r:${p.name}`); if (rn && rn.flash < 0.3) { rn.flash = 1; rn.flashColor = "#ffffff"; } }
     }
     processedDay = to;
+    // births: a shockwave, a flash in the repo's colour, and a boom
+    for (const { n, p } of bornNow) {
+      waves.push({ x: n.x ?? 0, y: n.y ?? 0, t: 0, max: 1.3, color: n.color, r1: 260 });
+      waves.push({ x: n.x ?? 0, y: n.y ?? 0, t: -0.15, max: 1.0, color: "#ffffff", r1: 140 });
+      spray(n.x ?? 0, n.y ?? 0, n.color, 60, 320);
+      shakeA = Math.max(shakeA, 9); flashA = Math.max(flashA, 0.22); flashC = n.color;
+      ctx.sound.birth(p.slot, panOf(n.x ?? 0));
+    }
+    if (animate && (nAdd || nMod || nDel)) {
+      const tc = touched.length ? touched.reduce((a, n) => a + (n.x ?? 0), 0) / touched.length : 0;
+      ctx.sound.files(nAdd, nMod, nDel, panOf(tc));
+      activity += nAdd + nMod + nDel; activityPop = 1;
+      if (nAdd + nMod + nDel >= 4 && touched.length) {
+        const ty = touched.reduce((a, n) => a + (n.y ?? 0), 0) / touched.length;
+        floats.push({ x: tc, y: ty, t: 0, text: nAdd >= nMod ? `+${nAdd + nMod} files` : `${nAdd + nMod + nDel} changed`, color: nAdd >= nMod ? ADD : MOD });
+        if (floats.length > 6) floats.shift();
+      }
+      if (nAdd + nMod + nDel >= 25) shakeA = Math.max(shakeA, 4);
+    }
     if (touched.length) {
       if (touched.length > 60) touched = touched.filter((_, i) => i % Math.ceil(touched.length / 60) === 0);
       let cx = 0, cy = 0;
@@ -250,8 +298,25 @@ export default function evolution(ctx: ViewCtx): VisualView {
     const dark = ctx.dark();
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.globalCompositeOperation = "source-over";
-    g.fillStyle = dark ? "#05070a" : "#f4f5f2";
+    // deep-space backdrop with a slow parallax star field
+    const bg = g.createRadialGradient(W / 2, H * 0.45, 0, W / 2, H * 0.45, Math.max(W, H) * 0.75);
+    if (dark) { bg.addColorStop(0, "#0d1330"); bg.addColorStop(0.55, "#070a1a"); bg.addColorStop(1, "#020308"); }
+    else { bg.addColorStop(0, "#ffffff"); bg.addColorStop(1, "#e8ebf3"); }
+    g.fillStyle = bg;
     g.fillRect(0, 0, W, H);
+    if (dark) {
+      for (const st of stars) {
+        const px = (((st.x * W - cam.x * cam.k * 0.04 * st.z) % W) + W) % W;
+        const py = (((st.y * H - cam.y * cam.k * 0.04 * st.z) % H) + H) % H;
+        g.globalAlpha = (0.25 + 0.5 * st.z) * (0.6 + 0.4 * Math.sin(t / 700 + st.tw));
+        g.fillStyle = st.z > 0.8 ? "#cfe0ff" : "#8ea2d8";
+        g.fillRect(px, py, st.z * 1.6, st.z * 1.6);
+      }
+      g.globalAlpha = 1;
+    }
+    activity *= Math.exp(-dt / 1.2); activityPop *= Math.exp(-dt * 7);
+    shakeA *= Math.exp(-dt * 7); flashA *= Math.exp(-dt * 4.5);
+    if (shakeA > 0.2 && !reduced()) g.translate((Math.random() - 0.5) * shakeA, (Math.random() - 0.5) * shakeA);
     g.translate(W / 2, H / 2); g.scale(cam.k, cam.k); g.translate(-cam.x, -cam.y);
     const inv = 1 / cam.k;
 
@@ -287,14 +352,38 @@ export default function evolution(ctx: ViewCtx): VisualView {
     }
     g.globalAlpha = 1;
 
-    // beams from the developer to touched files
+    // sparks
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const sp = sparks[i];
+      sp.life += dt;
+      if (sp.life >= sp.max) { sparks[i] = sparks[sparks.length - 1]; sparks.pop(); continue; }
+      sp.vx *= Math.exp(-dt * 2.4); sp.vy *= Math.exp(-dt * 2.4);
+      sp.x += sp.vx * dt; sp.y += sp.vy * dt;
+      const a = 1 - sp.life / sp.max;
+      g.globalAlpha = a;
+      if (dark) { const rr = sp.r * 3 * inv; g.drawImage(glow(sp.color), sp.x - rr, sp.y - rr, rr * 2, rr * 2); }
+      else { g.fillStyle = sp.color; g.beginPath(); g.arc(sp.x, sp.y, sp.r * inv, 0, Math.PI * 2); g.fill(); }
+    }
+    g.globalAlpha = 1;
+
+    // beams from the developer to touched files: a soft glow, a bright core and a pulse riding out
     dev.x += (dev.tx - dev.x) * (1 - Math.exp(-dt * 3)); dev.y += (dev.ty - dev.y) * (1 - Math.exp(-dt * 3));
+    if (dark) g.globalCompositeOperation = "lighter";
     for (let i = beams.length - 1; i >= 0; i--) {
       const b = beams[i];
       b.t -= dt * 1.6;
       if (b.t <= 0 || !byId.has(b.b.id)) { beams.splice(i, 1); continue; }
-      g.strokeStyle = b.color; g.globalAlpha = b.t * 0.7; g.lineWidth = 1.2 * inv;
-      g.beginPath(); g.moveTo(dev.x, dev.y); g.lineTo(b.b.x!, b.b.y!); g.stroke();
+      const bx = b.b.x!, by = b.b.y!;
+      g.strokeStyle = b.color;
+      g.globalAlpha = b.t * 0.25; g.lineWidth = 4 * inv;
+      g.beginPath(); g.moveTo(dev.x, dev.y); g.lineTo(bx, by); g.stroke();
+      g.globalAlpha = b.t * 0.85; g.lineWidth = 1.1 * inv;
+      g.beginPath(); g.moveTo(dev.x, dev.y); g.lineTo(bx, by); g.stroke();
+      const k = Math.min(1, (1 - b.t) * 2.2);
+      const px = dev.x + (bx - dev.x) * k, py = dev.y + (by - dev.y) * k;
+      g.globalAlpha = b.t; const pr = 5 * inv;
+      if (dark) g.drawImage(glow(b.color), px - pr, py - pr, pr * 2, pr * 2);
+      else { g.fillStyle = b.color; g.beginPath(); g.arc(px, py, 1.6 * inv, 0, Math.PI * 2); g.fill(); }
     }
     g.globalAlpha = 1;
     g.globalCompositeOperation = "source-over";
@@ -308,11 +397,37 @@ export default function evolution(ctx: ViewCtx): VisualView {
       if (n.flash > 0.05) { g.strokeStyle = n.flashColor; g.globalAlpha = n.flash; g.lineWidth = 2 * inv; g.beginPath(); g.arc(n.x!, n.y!, r + 6 * (1 - n.flash) + 3, 0, Math.PI * 2); g.stroke(); g.globalAlpha = 1; }
     }
     const hubR = 9 * Math.max(1, inv * 0.7);
-    if (!scoped) { g.fillStyle = dark ? "#1c2230" : "#dfe3ea"; g.beginPath(); g.arc(0, 0, hubR, 0, Math.PI * 2); g.fill(); }
+    if (!scoped) {
+      const pulse = 1 + Math.min(1, activity / 30) * 0.6 + Math.sin(t / 400) * 0.06;
+      const hg = g.createRadialGradient(0, 0, 0, 0, 0, hubR * 3 * pulse);
+      hg.addColorStop(0, dark ? "rgba(140,170,255,0.55)" : "rgba(60,90,200,0.25)"); hg.addColorStop(1, "rgba(140,170,255,0)");
+      g.fillStyle = hg; g.beginPath(); g.arc(0, 0, hubR * 3 * pulse, 0, Math.PI * 2); g.fill();
+      g.fillStyle = dark ? "#1c2340" : "#dfe3ea"; g.beginPath(); g.arc(0, 0, hubR, 0, Math.PI * 2); g.fill();
+    }
 
-    // developer avatar
+    // developer avatar: comet trail + a colour-cycling aura that swells with activity
     const ar = 11 * inv;
     if (events.length || nodes.length > 1) {
+      trail.push({ x: dev.x, y: dev.y }); if (trail.length > 26) trail.shift();
+      if (!reduced()) {
+        if (dark) g.globalCompositeOperation = "lighter";
+        trail.forEach((p, i) => {
+          const a = i / trail.length;
+          // hues snap to 12 steps so the glow sprite cache stays small
+          const hue = Math.round(((t / 20 + i * 6) % 360) / 30) * 30;
+          const col = `hsl(${hue} 95% ${dark ? 65 : 50}%)`;
+          const rr = ar * (0.35 + a * 0.9);
+          g.globalAlpha = a * (dark ? 0.55 : 0.35);
+          if (dark) g.drawImage(glow(col), p.x - rr, p.y - rr, rr * 2, rr * 2);
+          else { g.fillStyle = col; g.beginPath(); g.arc(p.x, p.y, rr * 0.45, 0, Math.PI * 2); g.fill(); }
+        });
+        g.globalCompositeOperation = "source-over";
+        const sw = ar * (1.9 + Math.min(1.2, activity / 25) + activityPop * 0.5);
+        const au = g.createRadialGradient(dev.x, dev.y, ar * 0.8, dev.x, dev.y, sw);
+        const hue = (t / 15) % 360;
+        au.addColorStop(0, `hsla(${hue},95%,65%,${dark ? 0.7 : 0.45})`); au.addColorStop(1, `hsla(${(hue + 80) % 360},95%,65%,0)`);
+        g.globalAlpha = 1; g.fillStyle = au; g.beginPath(); g.arc(dev.x, dev.y, sw, 0, Math.PI * 2); g.fill();
+      }
       g.save(); g.beginPath(); g.arc(dev.x, dev.y, ar, 0, Math.PI * 2); g.closePath();
       if (avatarOk) { g.clip(); g.drawImage(avatar, dev.x - ar, dev.y - ar, ar * 2, ar * 2); }
       else { g.fillStyle = "#e6edf3"; g.fill(); }
@@ -346,6 +461,46 @@ export default function evolution(ctx: ViewCtx): VisualView {
         g.fillText(n.name, sx(n.x!), sy(n.y!) - 4);
       }
     }
+    // shockwaves (screen-space radius so they read at any zoom)
+    for (let i = waves.length - 1; i >= 0; i--) {
+      const w = waves[i];
+      w.t += dt;
+      if (w.t >= w.max) { waves.splice(i, 1); continue; }
+      if (w.t < 0) continue;
+      const p = w.t / w.max, e = 1 - (1 - p) ** 3;
+      g.globalAlpha = (1 - p) * 0.95; g.strokeStyle = w.color; g.lineWidth = 6 * (1 - p) + 0.5;
+      g.beginPath(); g.arc(sx(w.x), sy(w.y), 8 + w.r1 * e, 0, Math.PI * 2); g.stroke();
+    }
+    g.globalAlpha = 1;
+    for (let i = floats.length - 1; i >= 0; i--) {
+      const f = floats[i];
+      f.t += dt;
+      if (f.t > 1.4) { floats.splice(i, 1); continue; }
+      const pop = f.t < 0.15 ? 0.6 + f.t / 0.15 * 0.5 : 1.1 - Math.min(0.1, (f.t - 0.15) * 0.3);
+      g.globalAlpha = f.t < 1 ? 1 : 1 - (f.t - 1) / 0.4;
+      g.font = `800 ${15 * pop}px "Space Grotesk Variable", Inter, system-ui, sans-serif`;
+      g.lineWidth = 4; g.strokeStyle = dark ? "rgba(0,0,0,0.7)" : "rgba(255,255,255,0.9)";
+      const fx = sx(f.x), fy = sy(f.y) - 16 - f.t * 30;
+      g.strokeText(f.text, fx, fy); g.fillStyle = f.color; g.fillText(f.text, fx, fy);
+    }
+    g.globalAlpha = 1;
+    // activity meter, top right
+    const act = Math.round(activity);
+    if (act >= 6 && !reduced()) {
+      g.save();
+      g.translate(W - 18, 34); g.scale(1 + activityPop * 0.3, 1 + activityPop * 0.3);
+      g.textAlign = "right"; g.textBaseline = "middle";
+      const hue = (120 + Math.min(act, 120) * 1.6) % 360;
+      g.font = `800 30px "Space Grotesk Variable", Inter, system-ui, sans-serif`;
+      g.lineJoin = "round"; g.lineWidth = 9; g.strokeStyle = `hsl(${hue} 95% 60% / ${dark ? 0.3 : 0.18})`;
+      g.strokeText(`⚡${act}`, 0, 0);
+      g.fillStyle = `hsl(${hue} 95% ${dark ? 66 : 45}%)`;
+      g.fillText(`⚡${act}`, 0, 0);
+      g.font = "700 10px Inter, system-ui, sans-serif"; g.fillStyle = dark ? "rgba(255,255,255,0.7)" : "rgba(0,0,0,0.55)";
+      g.fillText("FILES IN FLIGHT", 0, 23);
+      g.restore();
+    }
+    if (flashA > 0.01 && !reduced()) { g.globalAlpha = flashA * (dark ? 0.5 : 0.3); g.fillStyle = flashC; g.fillRect(0, 0, W, H); g.globalAlpha = 1; }
     if (hoverN && byId.has(hoverN.id)) {
       g.strokeStyle = dark ? "#fff" : "#000"; g.lineWidth = 1.5;
       g.beginPath(); g.arc(sx(hoverN.x!), sy(hoverN.y!), 7, 0, Math.PI * 2); g.stroke();
@@ -432,6 +587,7 @@ export default function evolution(ctx: ViewCtx): VisualView {
 
   return {
     timeAware: true,
+    ownsSound: true,
     setDay(d, isPlaying) {
       const prev = day;
       day = d; playing = isPlaying;

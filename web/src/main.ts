@@ -1,3 +1,5 @@
+import "@fontsource-variable/inter";
+import "@fontsource-variable/space-grotesk";
 import "./style.css";
 import { createClient, type User } from "@supabase/supabase-js";
 import {
@@ -6,7 +8,9 @@ import {
   type Dataset, type Metric, type Mode, type Prepared, type Universe, type View,
 } from "./data";
 import { drawFrame, indexFromX, logFloor, yTarget, type FrameOpts, type Layout, type Theme } from "./chart";
-import { bestVideoType, download, exportPNG, exportSVG, recordVideo } from "./export";
+import { bestVideoType, download, exportPNG, exportSVG, recordVideo, withAudio } from "./export";
+import { sound } from "./audio";
+import { TimelineFx, type FxSound } from "./fx";
 import { clearDetailCache, loadDetails, setDetailFetcher, type RawDetail } from "./detail";
 import type { Tab, ViewCtx, ViewFactory, VisualView } from "./views/common";
 
@@ -49,7 +53,7 @@ const app = document.getElementById("app")!;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 const ICON = {
-  mark: `<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--surface-2)" stroke="var(--ring-strong)"/><path d="M6 23 L12 16 L17 19 L26 8" fill="none" stroke="var(--accent)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="26" cy="8" r="2.8" fill="var(--ink)"/></svg>`,
+  mark: `<svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="mkg" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#4cc9f0"/><stop offset=".5" stop-color="#a78bfa"/><stop offset="1" stop-color="#ff5ea8"/></linearGradient></defs><rect x=".5" y=".5" width="31" height="31" rx="9" fill="var(--surface-2)" stroke="url(#mkg)"/><path class="mk-line" d="M6 23 L12 16 L17 19 L26 8" fill="none" stroke="url(#mkg)" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/><circle class="mk-dot" cx="26" cy="8" r="3" fill="#fff"/></svg>`,
   google: `<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>`,
   play: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z" fill="currentColor"/></svg>`,
   pause: `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2.5" width="3" height="11" rx="1" fill="currentColor"/><rect x="9.5" y="2.5" width="3" height="11" rx="1" fill="currentColor"/></svg>`,
@@ -67,6 +71,10 @@ const ICON = {
   close: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`,
   github: `<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>`,
   refresh: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M13.5 2v3.5H10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  speaker: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6h2.2L8 3.2v9.6L4.7 10H2.5z" fill="currentColor"/><path d="M10.5 5.6a3.4 3.4 0 0 1 0 4.8M12.3 3.8a6 6 0 0 1 0 8.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`,
+  muted: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6h2.2L8 3.2v9.6L4.7 10H2.5z" fill="currentColor"/><path d="m10.5 6 3.5 4M14 6l-3.5 4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`,
+  music: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 12.2V3.6l7-1.6v8.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><circle cx="4.4" cy="12.2" r="1.8" fill="currentColor"/><circle cx="11.4" cy="10.6" r="1.8" fill="currentColor"/></svg>`,
+  spark: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 9.4 6.6 14.5 8 9.4 9.4 8 14.5 6.6 9.4 1.5 8 6.6 6.6z" fill="currentColor"/></svg>`,
   chev: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   image: `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="6" cy="6.3" r="1.3" fill="currentColor"/><path d="m2.5 12 3.8-3.6 2.6 2.4 1.9-1.7 2.7 2.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>`,
   vector: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13 13 3" stroke="currentColor" stroke-width="1.4"/><rect x="1.5" y="11.5" width="3" height="3" rx=".6" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="11.5" y="1.5" width="3" height="3" rx=".6" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>`,
@@ -320,13 +328,23 @@ function start(ds: Dataset, user: User | null) {
   app.innerHTML = `
   <div class="shell">
     <header class="topbar">
-      <div class="brand">${ICON.mark}<span>Repo Timelapse</span></div>
+      <div class="brand">${ICON.mark}<span class="brand-name">Repo <em>Timelapse</em></span></div>
       <nav class="tabs" id="tabs" aria-label="Views">
         ${TABS.map((t) => `<button class="tab" data-tab="${t.id}" title="${t.hint}">${TAB_ICON[t.id]}<span>${t.label}</span></button>`).join("")}
         <span class="tab-ink" aria-hidden="true"></span>
       </nav>
       <div class="spacer"></div>
       <button class="updated" id="refreshBtn" title="Check for new data">${ICON.refresh}<span id="updated"></span></button>
+      <div class="sound">
+        <button class="icon-btn sound-btn" id="soundBtn" title="Sound (M)" aria-label="Sound settings" aria-haspopup="dialog" aria-expanded="false"></button>
+        <div class="popover sound-pop" id="soundPop" hidden role="dialog" aria-label="Sound">
+          <div class="sp-head">${ICON.spark}<b>Sound</b><span class="sp-hint" id="soundHint"></span></div>
+          <label class="switch-row"><span class="sw-ico">${ICON.music}</span><span class="sw-txt"><b>Music</b><small>A soundtrack that builds with the action</small></span><input type="checkbox" class="switch" id="musicSw"></label>
+          <label class="switch-row"><span class="sw-ico">${ICON.spark}</span><span class="sw-txt"><b>Sound effects</b><small>Commits, new repos, milestones, overtakes, files</small></span><input type="checkbox" class="switch" id="sfxSw"></label>
+          <label class="vol-row"><span class="sw-ico">${ICON.speaker}</span><input type="range" id="volIn" min="0" max="100" step="1" aria-label="Volume"><span class="num" id="volVal"></span></label>
+          <div class="sp-foot">Press <kbd>M</kbd> to mute or unmute</div>
+        </div>
+      </div>
       <a class="icon-btn" id="ghLink" href="${ghBase}" target="_blank" rel="noopener" title="Your GitHub profile" aria-label="Open GitHub profile">${ICON.github}</a>
       <button class="icon-btn" id="installBtn" title="Install as an app" aria-label="Install as an app" hidden>${ICON.install}</button>
       <button class="icon-btn" id="tableBtn" title="Data table &amp; how it's measured" aria-label="Open data table" aria-haspopup="dialog">${ICON.table}</button>
@@ -481,6 +499,22 @@ function start(ds: Dataset, user: User | null) {
   let cursor = 0, yAnim = 1, playing = false, holdT = 0, hoverIndex: number | null = null;
   let W = 800, H = 440, L: Layout | null = null, raf = 0, lastTs = 0, lastUi = 0;
 
+  // ---------------------------------------------------------------- effects + sound
+  const reducedMQ = matchMedia("(prefers-reduced-motion: reduce)");
+  const fx = new TimelineFx(sound, reducedMQ.matches);
+  // other tabs: the same event detector, sound only (views that make their own activity sounds opt out)
+  const bgSink: FxSound = {
+    commit: (sl, c, p) => { if (active?.ownsSound) sound.pulse(Math.min(8, c)); else sound.commit(sl, c, p); },
+    birth: (sl, p) => { if (!active?.ownsSound) sound.birth(sl, p); },
+    milestone: (l) => sound.milestone(l), overtake: (l, p) => sound.overtake(l, p),
+    fanfare: (n) => sound.fanfare(n), finale: () => sound.finale(), pulse: (n) => sound.pulse(n),
+  };
+  const bgFx = new TimelineFx(bgSink, true);
+  let exporting = false;
+  let liteFx = false, frameAvg = 1 / 60, slowFrames = 0;
+  // localStorage "rt-fx" = "full" keeps every effect on even on a slow device
+  const forceFullFx = (() => { try { return localStorage.getItem("rt-fx") === "full"; } catch { return false; } })();
+
   const activeInRange = (p: Prepared) => {
     if (p.born > st.to) return false;
     for (let d = Math.max(st.from, u.day0); d <= Math.min(st.to, u.day1); d++) {
@@ -513,7 +547,7 @@ function start(ds: Dataset, user: User | null) {
     else cursor = Math.max(0, Math.min(lastIndex(), (prevDay - view.xs[0]) / view.step));
     yAnim = yTarget(view, cursor, st.log);
     writeState(st);
-    syncControls(); renderKpis(); renderPicker(); renderHeatmap();
+    syncControls(); lastKpiDay = -1; renderPicker(); renderHeatmap();
     if (!$("tableModal").hidden) renderTable();
     draw(); updateLive(true);
     if (active) { active.update(); active.setDay(cursorDay(), playing); }
@@ -529,7 +563,10 @@ function start(ds: Dataset, user: User | null) {
   function draw() {
     const dpr = window.devicePixelRatio || 1;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const anim = st.view === "animated";
+    if (anim) { ctx.fillStyle = theme.surface; ctx.fillRect(0, 0, W, H); ctx.save(); fx.pre(ctx); }
     L = drawFrame(ctx, view, frameOpts(), theme);
+    if (anim) { ctx.restore(); fx.heads = L.heads ?? []; fx.draw(ctx, W, H, L, theme.dark, W < 640 ? 0.85 : 1); }
   }
   function resize() {
     W = wrap.clientWidth;
@@ -569,11 +606,26 @@ function start(ds: Dataset, user: User | null) {
         cursor = Math.min(lastIndex(), cursor + (dt * daysPerSecond()) / view.step);
       }
     }
+    const anim = st.view === "animated";
+    // if playback can't hold ~30 fps for a couple of seconds, drop to lighter effects for this session
+    if (playing && dt > 0 && !liteFx) {
+      frameAvg = frameAvg * 0.96 + dt * 0.04;
+      slowFrames = frameAvg > 0.034 ? slowFrames + 1 : 0;
+      if (slowFrames > 75 && !forceFullFx) {
+        liteFx = true; fx.lite = true; document.body.classList.add("lite");
+      }
+    }
+    if (anim) {
+      if (st.tab === "timeline") fx.step(dt, view, u, cursorDay(), playing, W, H, L);
+      else bgFx.step(dt, view, u, cursorDay(), playing, W, H, null);
+    }
+    sound.setPlaying((playing && anim) || exporting);
+    sound.progress(lastIndex() ? cursor / lastIndex() : 0);
     const settling = easeY(dt);
     if (st.tab === "timeline") draw();
     else active?.setDay(cursorDay(), playing);
     if (ts - lastUi > 90 || !playing) { updateLive(false); lastUi = ts; }
-    if (playing || settling) raf = requestAnimationFrame(loop);
+    if (playing || settling || (st.tab === "timeline" && anim && fx.busy)) raf = requestAnimationFrame(loop);
     else { raf = 0; lastTs = 0; }
   }
   function kick() { if (!raf) { lastTs = 0; raf = requestAnimationFrame(loop); } }
@@ -583,15 +635,17 @@ function start(ds: Dataset, user: User | null) {
     if (cursor >= lastIndex()) { cursor = 0; holdT = 0; yAnim = yTarget(view, 0, st.log); }
     playing = true; hoverIndex = null; tip.hidden = true; syncPlay(); kick();
   }
-  function pause() { playing = false; syncPlay(); }
+  function pause() { playing = false; syncPlay(); if (!exporting) sound.setPlaying(false); }
   function syncPlay() {
     const b = $("playBtn");
     b.innerHTML = playing ? ICON.pause : ICON.play;
     b.setAttribute("aria-label", playing ? "Pause" : "Play");
+    b.classList.toggle("on", playing);
+    document.body.classList.toggle("is-playing", playing);
   }
 
   // ---------------------------------------------------------------- live UI (follows the cursor)
-  let lastHeatDay = -1, lastLangT = 0;
+  let lastHeatDay = -1, lastLangT = 0, lastKpiDay = -1;
   function updateLive(force: boolean) {
     const n = lastIndex();
     const p = n ? cursor / n : 1;
@@ -610,6 +664,9 @@ function start(ds: Dataset, user: User | null) {
     }
     const now = performance.now();
     if (force || now - lastLangT > 180) { renderLangs(Math.min(cd, st.to)); lastLangT = now; }
+    // the summary tiles count up with the playhead
+    const kd = st.view === "animated" ? Math.min(cd, st.to) : st.to;
+    if (force || kd !== lastKpiDay) { renderKpis(kd); lastKpiDay = kd; }
     if (force || cd !== lastHeatDay) { markHeat(cd); lastHeatDay = cd; }
   }
 
@@ -647,7 +704,7 @@ function start(ds: Dataset, user: User | null) {
   const segHandler = (id: string, fn: (v: string) => void) =>
     $(id).addEventListener("click", (e) => {
       const b = (e.target as HTMLElement).closest("button");
-      if (b?.dataset.v) fn(b.dataset.v);
+      if (b?.dataset.v) { sound.ui("click"); fn(b.dataset.v); }
     });
   segHandler("metricSeg", (v) => { st.metric = v as Metric; recompute(false); if (st.view === "animated" && !playing) kick(); });
   segHandler("modeSeg", (v) => { st.mode = v as Mode; recompute(true); if (st.view === "animated") play(); });
@@ -656,8 +713,8 @@ function start(ds: Dataset, user: User | null) {
     recompute(true);
     if (st.view === "animated") play();
   });
-  $("logT").onclick = () => { st.log = !st.log; recompute(false); };
-  $("totT").onclick = () => { st.total = !st.total; recompute(false); };
+  $("logT").onclick = () => { st.log = !st.log; sound.ui(st.log ? "on" : "off"); recompute(false); };
+  $("totT").onclick = () => { st.total = !st.total; sound.ui(st.total ? "on" : "off"); recompute(false); };
   $("loopBtn").onclick = () => { st.loop = !st.loop; syncControls(); writeState(st); };
   $<HTMLSelectElement>("speed").onchange = (e) => { st.speed = Number((e.target as HTMLSelectElement).value); writeState(st); };
   $("playBtn").onclick = () => (playing ? pause() : play());
@@ -669,7 +726,7 @@ function start(ds: Dataset, user: User | null) {
   });
 
   // popovers: one open at a time; outside click or Escape closes
-  const POPS = [["rangePop", "rangeBtn"], ["reposPop", "reposBtn"], ["exportPop", "exportBtn"]] as const;
+  const POPS = [["rangePop", "rangeBtn"], ["reposPop", "reposBtn"], ["exportPop", "exportBtn"], ["soundPop", "soundBtn"]] as const;
   function setPop(id: string | null) {
     for (const [p, b] of POPS) {
       const open = p === id;
@@ -774,6 +831,35 @@ function start(ds: Dataset, user: User | null) {
     syncControls(); renderPicker(); if (!tableModal.hidden) renderTable(); draw(); updateLive(true);
     active?.update();
   }
+  // sound controls
+  const soundPop = $("soundPop");
+  $("soundBtn").onclick = (e) => { e.stopPropagation(); togglePop("soundPop"); };
+  soundPop.addEventListener("click", (e) => e.stopPropagation());
+  $<HTMLInputElement>("musicSw").onchange = (e) => { const on = (e.target as HTMLInputElement).checked; sound.set({ music: on }); sound.ui(on ? "on" : "off"); };
+  $<HTMLInputElement>("sfxSw").onchange = (e) => { const on = (e.target as HTMLInputElement).checked; sound.set({ sfx: on }); if (on) sound.ui("on"); };
+  $<HTMLInputElement>("volIn").oninput = (e) => sound.set({ volume: Number((e.target as HTMLInputElement).value) / 100 });
+  let unmuteTo = { music: true, sfx: true };
+  function toggleMute() {
+    const p = sound.prefs;
+    if (p.music || p.sfx) { unmuteTo = { music: p.music, sfx: p.sfx }; sound.set({ music: false, sfx: false }); toast("Sound off"); }
+    else { sound.set(unmuteTo); sound.ui("on"); toast("Sound on"); }
+  }
+  sound.on((p, ready) => {
+    const any = p.music || p.sfx;
+    const b = $("soundBtn");
+    b.innerHTML = any ? ICON.speaker : ICON.muted;
+    b.classList.toggle("locked", any && !ready);
+    b.classList.toggle("live", any && ready);
+    $<HTMLInputElement>("musicSw").checked = p.music;
+    $<HTMLInputElement>("sfxSw").checked = p.sfx;
+    $<HTMLInputElement>("volIn").value = String(Math.round(p.volume * 100));
+    $<HTMLInputElement>("volIn").style.setProperty("--p", `${p.volume * 100}%`);
+    $("volVal").textContent = `${Math.round(p.volume * 100)}`;
+    $("soundHint").textContent = !any ? "Muted" : ready ? "On" : "Starts on your first click";
+  });
+  // browsers only allow sound after a gesture: the first click or key anywhere switches it on
+  for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => sound.unlock(), { capture: true, passive: true });
+
   if (user) $("signOut").onclick = () => sb.auth.signOut();
   syncInstall();
   $("installBtn").onclick = async () => {
@@ -848,6 +934,12 @@ function start(ds: Dataset, user: User | null) {
     githubUrl: (repo) => (repo ? `${ghBase}/${encodeURIComponent(repo)}` : ghBase),
     scope: () => ({ repo: st.focus, path: st.focus ? st.path : "" }),
     setScope: (repo, path = "") => setScope(repo, path),
+    sound: {
+      files: (a, m, d, p) => sound.files(a, m, d, p),
+      birth: (sl, p) => sound.birth(sl, p),
+      pulse: (n) => sound.pulse(n),
+    },
+    reducedMotion: () => reducedMQ.matches,
   };
 
   // ---------------------------------------------------------------- zoom level (shared by the visual views)
@@ -904,6 +996,7 @@ function start(ds: Dataset, user: User | null) {
     }
     moveInk();
     syncExportMenu();
+    fx.reset(); bgFx.reset();
     if (!changed && active) { active.update(); return; }
     active?.destroy(); active = null;
     viewCtx.hud.innerHTML = ""; viewCtx.legend.innerHTML = ""; vtip.hidden = true;
@@ -921,6 +1014,8 @@ function start(ds: Dataset, user: User | null) {
     mainEl.classList.toggle("visual", visual);
     stage.hidden = !visual;
     (visual ? $("stagePlayer") : chartCard).appendChild($("player"));
+    const entering = visual ? stage : mainEl;
+    entering.classList.remove("enter"); void entering.offsetWidth; entering.classList.add("enter");
     if (!visual) { stage.classList.remove("no-time"); resize(); draw(); return; }
     const my = ++mountToken;
     $("stageLoading").hidden = false;
@@ -943,7 +1038,7 @@ function start(ds: Dataset, user: User | null) {
   }
   $("tabs").addEventListener("click", (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>(".tab");
-    if (b) void setTab(b.dataset.tab as Tab);
+    if (b && b.dataset.tab !== st.tab) { sound.ui("tab"); void setTab(b.dataset.tab as Tab); }
   });
   addEventListener("resize", moveInk);
 
@@ -991,7 +1086,8 @@ function start(ds: Dataset, user: User | null) {
     if (!tableModal.hidden) return;
     const tag = (e.target as HTMLElement).tagName;
     if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || e.metaKey || e.ctrlKey) return;
-    if (/^[1-5]$/.test(e.key) && !e.altKey) { void setTab(TABS[Number(e.key) - 1].id); return; }
+    if (/^[1-5]$/.test(e.key) && !e.altKey) { if (TABS[Number(e.key) - 1].id !== st.tab) sound.ui("tab"); void setTab(TABS[Number(e.key) - 1].id); return; }
+    if (e.key === "m" || e.key === "M") { toggleMute(); return; }
     if (e.code === "Space" && st.view === "animated") { e.preventDefault(); playing ? pause() : play(); }
     else if (e.key === "Home") { cursor = 0; holdT = 0; yAnim = yTarget(view, 0, st.log); kick(); updateLive(true); }
     else if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && st.view === "animated") {
@@ -1003,20 +1099,68 @@ function start(ds: Dataset, user: User | null) {
   });
 
   // ---------------------------------------------------------------- KPI tiles
-  function renderKpis() {
-    const k = kpis(u, visible(), st.from, st.to);
-    const loc = view.series.reduce((s, sr) => { const v = sr.repo.loc[Math.min(st.to, u.day1) - u.day0]; return s + (Number.isNaN(v) ? 0 : v); }, 0);
-    const tile = (label: string, value: string, sub: string, cls = "") =>
-      `<div class="kpi"><div class="label">${label}</div><div class="value num ${cls}">${value}</div><div class="sub">${sub}</div></div>`;
-    $("kpis").innerHTML = [
-      tile("Commits", fmtInt(k.commits), `${fmtInt(k.activeDays)} active days`),
-      tile("Net lines", fmtSigned(fmtCompact(Math.abs(k.netLines)), k.netLines),
-        `<span class="up">+${fmtCompact(k.added)}</span> / <span class="down">−${fmtCompact(k.removed)}</span>`),
-      tile("Lines of code", fmtCompact(loc), `across ${view.series.length} repo${view.series.length === 1 ? "" : "s"}`),
-      tile("Size growth", fmtSigned(fmtBytes(Math.abs(k.sizeDelta)), k.sizeDelta), "tracked files incl. assets"),
-      tile("Longest streak", `${k.longestStreak} day${k.longestStreak === 1 ? "" : "s"}`, k.currentStreak ? `current: ${k.currentStreak} day${k.currentStreak === 1 ? "" : "s"}` : `${k.newRepos} new repo${k.newRepos === 1 ? "" : "s"} started`),
-      tile("Most active", k.topRepo ? esc(k.topRepo.name) : "–", k.topRepo ? `${fmtInt(k.topRepo.commits)} commits · ${Math.round((k.topRepo.commits / Math.max(1, k.commits)) * 100)}% of all` : "no commits in range"),
-    ].join("");
+  // Tiles are built once, then updated in place so numbers can count up and pulse.
+  const kpiShown = new Map<string, number>();
+  const kpiRaf = new Map<string, number>();
+  const kpiBump = new Map<string, number>();
+  function renderKpis(endDay = st.to) {
+    const to = Math.max(st.from, Math.min(endDay, st.to));
+    const k = kpis(u, visible(), st.from, to);
+    const li = Math.min(to, u.day1) - u.day0;
+    const loc = visible().reduce((sum, p) => { const v = to >= p.born ? p.loc[li] : NaN; return sum + (Number.isNaN(v) ? 0 : v); }, 0);
+    const nRepos = visible().filter((p) => p.born <= to).length;
+    const days = (n: number) => `${Math.round(n)} day${Math.round(n) === 1 ? "" : "s"}`;
+    const tiles: { id: string; label: string; v: number | null; fmt: (v: number) => string; text?: string; sub: string; hue: number }[] = [
+      { id: "commits", label: "Commits", v: k.commits, fmt: fmtInt, sub: `${fmtInt(k.activeDays)} active days`, hue: 200 },
+      { id: "net", label: "Net lines", v: k.netLines, fmt: (v) => fmtSigned(fmtCompact(Math.abs(v)), v), hue: 150,
+        sub: `<span class="up">+${fmtCompact(k.added)}</span> / <span class="down">−${fmtCompact(k.removed)}</span>` },
+      { id: "loc", label: "Lines of code", v: loc, fmt: fmtCompact, sub: `across ${nRepos} repo${nRepos === 1 ? "" : "s"}`, hue: 265 },
+      { id: "size", label: "Size growth", v: k.sizeDelta, fmt: (v) => fmtSigned(fmtBytes(Math.abs(v)), v), sub: "tracked files incl. assets", hue: 320 },
+      { id: "streak", label: "Longest streak", v: k.longestStreak, fmt: days, hue: 25,
+        sub: k.currentStreak ? `current: ${days(k.currentStreak)}` : `${k.newRepos} new repo${k.newRepos === 1 ? "" : "s"} started` },
+      { id: "top", label: "Most active", v: null, fmt: String, text: k.topRepo ? esc(k.topRepo.name) : "–", hue: 45,
+        sub: k.topRepo ? `${fmtInt(k.topRepo.commits)} commits · ${Math.round((k.topRepo.commits / Math.max(1, k.commits)) * 100)}% of all` : "no commits in range" },
+    ];
+    const host = $("kpis");
+    if (host.children.length !== tiles.length) {
+      host.innerHTML = tiles.map((t, i) => `<div class="kpi" data-k="${t.id}" style="--i:${i};--h:${t.hue}"><div class="label">${t.label}</div><div class="value num"></div><div class="sub"></div><span class="kpi-glow" aria-hidden="true"></span></div>`).join("");
+      kpiShown.clear();
+    }
+    const live = playing && st.view === "animated";
+    const now = performance.now();
+    for (const t of tiles) {
+      const el = host.querySelector<HTMLElement>(`[data-k="${t.id}"]`)!;
+      const val = el.querySelector<HTMLElement>(".value")!;
+      el.querySelector<HTMLElement>(".sub")!.innerHTML = t.sub;
+      if (t.v === null) {
+        if (val.innerHTML !== t.text) {
+          val.innerHTML = t.text ?? "";
+          if (live && kpiShown.has(t.id)) bump(el, t.id, now);
+          kpiShown.set(t.id, 0);
+        }
+        continue;
+      }
+      const from = kpiShown.get(t.id);
+      kpiShown.set(t.id, t.v);
+      cancelAnimationFrame(kpiRaf.get(t.id) ?? 0);
+      if (from === undefined || from === t.v || live || reducedMQ.matches) {
+        val.textContent = t.fmt(t.v);
+        if (live && from !== undefined && t.v > from) bump(el, t.id, now);
+        continue;
+      }
+      const t0 = performance.now(), dur = 700, target = t.v;
+      const stepK = (n: number) => {
+        const p = Math.min(1, (n - t0) / dur), e = 1 - (1 - p) ** 4;
+        val.textContent = t.fmt(from + (target - from) * e);
+        if (p < 1) kpiRaf.set(t.id, requestAnimationFrame(stepK));
+      };
+      kpiRaf.set(t.id, requestAnimationFrame(stepK));
+    }
+  }
+  function bump(el: HTMLElement, id: string, now: number) {
+    if (now - (kpiBump.get(id) ?? 0) < 260) return;
+    kpiBump.set(id, now);
+    el.classList.remove("bump"); void el.offsetWidth; el.classList.add("bump");
   }
 
   // ---------------------------------------------------------------- repo picker
@@ -1253,9 +1397,11 @@ function start(ds: Dataset, user: User | null) {
   /** Replays the timelapse from the start and records the view's canvas as it plays. */
   async function recordView() {
     const c = active?.canvas();
-    const type = bestVideoType();
+    const withSound = sound.ready && (sound.prefs.music || sound.prefs.sfx);
+    const type = (withSound ? bestVideoType(true) : null) ?? bestVideoType();
     if (!c || !type) throw new Error("This browser can't record video. Try Chrome, Edge or Safari.");
-    const stream = c.captureStream(60);
+    const av = withAudio(c.captureStream(60), type.mime.includes(",") ? sound.stream() : null);
+    const stream = av.stream;
     const rec = new MediaRecorder(stream, { mimeType: type.mime, videoBitsPerSecond: 12_000_000 });
     const chunks: Blob[] = [];
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
@@ -1283,10 +1429,10 @@ function start(ds: Dataset, user: User | null) {
       requestAnimationFrame(tickRec);
     });
     rec.stop(); await done;
-    stream.getTracks().forEach((t) => t.stop());
+    av.stop();
     modal.hidden = true; modal.classList.remove("recording"); bar.style.width = "0";
     if (cancelled) return;
-    download(new Blob(chunks, { type: type.mime }), `${viewStamp()}.${type.ext}`);
+    download(new Blob(chunks, { type: type.mime.split(";")[0] }), `${viewStamp()}.${type.ext}`);
     toast("Video saved");
   }
 
@@ -1312,39 +1458,53 @@ function start(ds: Dataset, user: User | null) {
     const duration = Math.max(4, (st.to - st.from) / dps);
     let yv = yTarget(view, 0, st.log);
     pause();
+    const withSound = sound.ready && (sound.prefs.music || sound.prefs.sfx);
+    const vfx = new TimelineFx(withSound ? sound : null, reducedMQ.matches);
     const ac = new AbortController();
     const modal = $("modal"), bar = $("mBar");
     modal.hidden = false;
     $("mTitle").textContent = "Recording video…";
-    $("mText").textContent = `${Math.round(duration + 2)} s ${type.ext.toUpperCase()} at ${vw}×${vh}. Keep this tab open and visible while it records.`;
+    $("mText").textContent = `${Math.round(duration + 2)} s ${type.ext.toUpperCase()} at ${vw}×${vh}${withSound ? ", with sound" : ""}. Keep this tab open and visible while it records.`;
     $("mCancel").onclick = () => ac.abort();
+    if (withSound) { exporting = true; sound.setPlaying(true); }
     try {
       const { blob, ext } = await recordVideo({
         width: vw, height: vh, fps: 60, durationSec: duration, holdSec: 2, signal: ac.signal,
         onProgress: (p) => { bar.style.width = `${p * 100}%`; },
+        audio: withSound ? sound.stream() : null,
         frame: (c, p, dt) => {
           const cur = p * n;
           const target = yTarget(view, cur, st.log);
           const k = dt === 0 ? 1 : 1 - Math.exp(-dt * 5);
           yv = st.log ? 10 ** (Math.log10(yv) + (Math.log10(target) - Math.log10(yv)) * k) : yv + (target - yv) * k;
           c.setTransform(sc, 0, 0, sc, 0, 0);
-          drawFrame(c, view, {
+          c.fillStyle = theme.surface; c.fillRect(0, 0, W2, H2);
+          c.save(); vfx.pre(c);
+          const L2 = drawFrame(c, view, {
             width: W2, height: H2, cursor: cur, yMax: yv, log: st.log, logMin: logFloor(view), animated: true,
             daysPerSecond: dps, showBrand: true, title: CREDIT,
           }, theme);
+          c.restore();
+          vfx.heads = L2.heads ?? [];
+          const day = view.xs[Math.floor(cur)] + (cur % 1) * view.step;
+          if (dt > 0) vfx.step(dt, view, u, day, true, W2, H2, L2);
+          if (withSound) sound.progress(p);
+          vfx.draw(c, W2, H2, L2, theme.dark, 1);
         },
       });
       download(blob, `${stamp()}-${vw}x${vh}.${ext}`);
       toast("Video saved");
     } finally {
       modal.hidden = true; bar.style.width = "0";
+      if (exporting) { exporting = false; sound.setPlaying(false); }
     }
   }
 
   function toast(msg: string, ms = 2600) {
+    document.querySelectorAll(".toast").forEach((x) => x.remove());
     const t = Object.assign(document.createElement("div"), { className: "toast", textContent: msg });
     document.body.appendChild(t);
-    setTimeout(() => t.remove(), ms);
+    setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 260); }, ms);
   }
 
   // ---------------------------------------------------------------- go
@@ -1355,7 +1515,7 @@ function start(ds: Dataset, user: User | null) {
   recompute(true);
   void setTab(st.tab);
   requestAnimationFrame(moveInk);
-  document.fonts?.ready.then(moveInk);
+  document.fonts?.ready.then(() => { moveInk(); if (st.tab === "timeline") draw(); });
   if (st.view === "animated") {
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) { cursor = lastIndex(); yAnim = yTarget(view, cursor, st.log); draw(); updateLive(true); }
     else play();

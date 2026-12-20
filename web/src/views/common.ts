@@ -24,6 +24,14 @@ export interface ViewCtx {
   /** what the visual views are zoomed into: everything, one repo, or a folder inside it */
   scope(): Scope;
   setScope(repo: string | null, path?: string): void;
+  /** sound effects (null when sound is unavailable); views that use it set `ownsSound` */
+  sound: ViewSound;
+  reducedMotion(): boolean;
+}
+export interface ViewSound {
+  files(add: number, mod: number, del: number, pan?: number): void;
+  birth(slot: number, pan?: number): void;
+  pulse(n: number): void;
 }
 export interface Scope { repo: string | null; path: string }
 /** is `p` inside the folder `dir` ("" = repo root)? */
@@ -40,6 +48,8 @@ export interface VisualView {
   canvas(): HTMLCanvasElement | null;
   /** views that only show the latest snapshot hide the player */
   readonly timeAware: boolean;
+  /** the view makes its own activity sounds (the shell then only adds the music and finale) */
+  readonly ownsSound?: boolean;
 }
 
 export type ViewFactory = (ctx: ViewCtx) => VisualView | Promise<VisualView>;

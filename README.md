@@ -26,7 +26,6 @@ There are **no personal access tokens and no secrets**. The ingest function acce
   - **Lines of code:** a running sum of `git log --numstat` along the default branch's first-parent history, counting source files only. Lockfiles, minified or generated files (including EF `*.Designer.cs`), build output, `node_modules`, vendored libraries (`libs/`, `wwwroot/lib/`, `third_party/`, committed copies of jQuery, Bootstrap, D3, Moment, ECharts …), hidden folders and scratch/backup folders (`_to_delete`, `Claude outputs`, `backup`, …) are excluded. Flutter's top-level `lib/` is real code and is counted. At HEAD this matches an actual line count of the same files.
   - **Size:** total bytes of all tracked files (`git ls-tree -l`) at the end of each active day, assets included.
   - **Languages:** lines of code per language, snapshotted daily.
-  - **Tags** become release markers on the chart.
 - **`supabase/`** contains the schema and RPCs (`migrations/`) and the ingest function. Both are deployed to the Nest-app Supabase project. The data sits in its own `repo_stats` schema, which the Supabase API doesn't expose.
 - **`web/`** is a Vite + TypeScript app with a hand-written Canvas renderer, and is deployed to GitHub Pages by `deploy.yml`.
 
@@ -50,9 +49,20 @@ Every view exports a PNG snapshot, and the time-based ones can record a video of
 
 The file-level views use a `detail` block that the collector adds per repo: source files at HEAD (lines, language, commit count), every non-merge commit's added, changed and deleted files, and imports resolved between files (TypeScript/JavaScript, Dart, Python, HTML, CSS). A repo gets it the next time its workflow runs.
 
+## Sound and effects
+
+Playback is meant to feel like a highlight reel:
+
+- **Music**: a synthwave soundtrack generated live with Web Audio (no audio files). It follows the playhead: it builds as the timelapse goes on, gets busier when lots is being committed, powers down when you pause and lands on a big chord at the end.
+- **Sound effects**, all in key and on the beat: each repo has its own bell note for commits, a new repo lands with a boom, round-number milestones get a fanfare, overtakes get a whoosh, and record days and streaks get a run of notes. In **Evolution**, added files ring, changed files tick and deleted files zap.
+- **On screen**: sparks from every line tip, shockwaves when a repo starts, banners for milestones (1k, 2.5k, 5k, 10k … lines; 10, 25, 50, 100 … commits), callouts for overtakes, new leaders, record days and streaks, a commit combo counter, confetti, and a finale with the final total. Evolution adds bursts, glowing beams and a files-in-flight meter.
+- The speaker button in the top bar switches **music** and **sound effects** on and off separately and sets the volume (<kbd>M</kbd> mutes). Browsers only allow sound after a click or key press, so it starts on your first interaction. The choice is remembered on this browser.
+- Video exports include the sound when it's on.
+- If a device can't keep up during playback, the effects lighten automatically. Set `localStorage["rt-fx"] = "full"` to keep everything on. With *reduce motion* switched on in the OS, the big motion effects are skipped.
+
 ## Features
 
-- Animated line race: lines draw forward behind a moving date cursor, the y-axis rescales smoothly, labels follow each line's tip, and a new repo appears with a pulse on its first commit.
+- Animated line race: lines draw forward behind a moving date cursor, the y-axis rescales smoothly, labels follow each line's tip, and a new repo appears with a shockwave on its first commit. The summary tiles count up with the playhead.
 - Static view with a crosshair tooltip showing every repo's value on the hovered day.
 - **Cumulative** or **per week** (commits per week, or net change in lines or size per week), plus log scale and an all-repos total line.
 - Date range presets and custom ranges. The default, **From first selected repo**, starts on the first commit of the earliest repo that's switched on, so ticking an old repo stretches the timeline back to it. On a first visit only repos with commits since May 2026 are switched on.
@@ -63,10 +73,10 @@ The file-level views use a `detail` block that the collector adds per repo: sour
 - Exports:
   - PNG (3200×1800) and SVG.
   - CSV of the current view.
-  - Video in 16:9, 1:1 and 9:16 (MP4 where the browser supports it, otherwise WebM).
+  - Video in 16:9, 1:1 and 9:16 (MP4 where the browser supports it, otherwise WebM), with the effects and, when sound is on, the soundtrack.
 - **Repos** picker in the toolbar: sort by newest (default), oldest or name, search, tick repos on or off, **Only** to show just one (click it again to bring the rest back), All / None / Invert (limited to the search matches when you've typed one), and a switch for idle repos. Enter in the search box shows only the top match. Your selection is remembered on this browser.
 - The URL keeps the current view, so links are shareable; a shared link's repo selection takes precedence over the remembered one.
-- Keyboard: <kbd>Space</kbd> play/pause, <kbd>←</kbd>/<kbd>→</kbd> step a day (hold <kbd>Shift</kbd> for a week), <kbd>Home</kbd> restart, <kbd>Esc</kbd> closes menus.
+- Keyboard: <kbd>M</kbd> sound on/off, <kbd>Space</kbd> play/pause, <kbd>←</kbd>/<kbd>→</kbd> step a day (hold <kbd>Shift</kbd> for a week), <kbd>Home</kbd> restart, <kbd>Esc</kbd> closes menus.
 
 ## Install as an app
 
