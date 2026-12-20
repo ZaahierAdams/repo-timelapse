@@ -26,9 +26,14 @@ export interface FrameOpts {
   scale?: number;          // typography scale for video exports
 }
 
-export interface Layout { left: number; right: number; top: number; bottom: number; w: number; h: number }
+export interface Layout {
+  left: number; right: number; top: number; bottom: number; w: number; h: number;
+  /** where each line's tip is this frame (for the effects layer) */
+  heads?: { name: string; x: number; y: number; v: number; color: string; total: boolean }[];
+}
 
-const FONT = `system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+const FONT = `"Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+const DISPLAY = `"Space Grotesk Variable", ${FONT}`;
 
 export function niceStep(range: number, target: number) {
   const raw = range / Math.max(1, target);
@@ -106,18 +111,18 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, o: FrameOpt
   // shrink the two headline figures together until they fit side by side
   let hs = 26 * s;
   for (; hs > 14 * s; hs -= 1) {
-    ctx.font = `650 ${hs}px ${FONT}`;
+    ctx.font = `700 ${hs}px ${DISPLAY}`;
     if (L.left + ctx.measureText(headerDate).width + ctx.measureText(totalText).width + 40 * s < o.width - 20 * s) break;
   }
   ctx.fillStyle = T.ink;
-  ctx.font = `650 ${hs}px ${FONT}`;
+  ctx.font = `700 ${hs}px ${DISPLAY}`;
   ctx.fillText(headerDate, L.left, 60 * s);
   ctx.textAlign = "right";
   ctx.fillStyle = T.muted;
   ctx.font = `600 ${11 * s}px ${FONT}`;
   ctx.fillText(view.mode === "period" ? "ALL VISIBLE · THIS WEEK" : "ALL VISIBLE REPOS", o.width - 20 * s, 28 * s);
   ctx.fillStyle = T.ink;
-  ctx.font = `650 ${hs}px ${FONT}`;
+  ctx.font = `700 ${hs}px ${DISPLAY}`;
   ctx.fillText(totalText, o.width - 20 * s, 60 * s);
 
   // ---------------------------------------------------------------- watermark month during playback
@@ -125,7 +130,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, o: FrameOpt
     ctx.save();
     ctx.globalAlpha = T.dark ? 0.06 : 0.07;
     ctx.fillStyle = T.ink;
-    ctx.font = `800 ${Math.min(L.h * 0.42, L.w * 0.16)}px ${FONT}`;
+    ctx.font = `700 ${Math.min(L.h * 0.42, L.w * 0.16)}px ${DISPLAY}`;
     ctx.textAlign = "right";
     ctx.textBaseline = "bottom";
     ctx.fillText(fmtMonthYear(Math.floor(cursorDay)), L.left + L.w - 8 * s, L.top + L.h - 6 * s);
@@ -199,25 +204,52 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, o: FrameOpt
 
   type Head = { sr: ViewSeries | null; x: number; y: number; v: number; color: string; name: string; born: number };
   const heads: Head[] = [];
-  const drawSeries = (sr: ViewSeries, color: string, isTotal: boolean) => {
+  const bottomY = L.top + L.h;
+  const drawSeries = (sr: ViewSeries, color: string, isTotal: boolean, neutral: boolean) => {
     const end = Math.floor(cursor);
-    ctx.beginPath();
-    let started = false;
+    // collect the visible run of points (NaN = repo not born yet)
+    const segs: [number, number][][] = [];
+    let cur: [number, number][] | null = null;
     for (let i = 0; i <= end; i++) {
       const v = sr.values[i];
-      if (Number.isNaN(v)) { started = false; continue; }
-      const px = xAt(i), py = y(v);
-      if (!started) { ctx.moveTo(px, py); started = true; } else ctx.lineTo(px, py);
+      if (Number.isNaN(v)) { cur = null; continue; }
+      if (!cur) { cur = []; segs.push(cur); }
+      cur.push([xAt(i), y(v)]);
     }
     const hv = valueAt(sr, cursor);
     if (!Number.isNaN(hv) && cursor > end) {
-      const px = xAt(cursor), py = y(hv);
-      if (!started) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-      started = true;
+      if (!cur) { cur = []; segs.push(cur); }
+      cur.push([xAt(cursor), y(hv)]);
     }
-    ctx.strokeStyle = color;
-    ctx.lineWidth = (isTotal ? 1.75 : 2) * s;
+    const trace = () => {
+      ctx.beginPath();
+      for (const seg of segs) seg.forEach(([px, py], k) => (k ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
+    };
+    // soft gradient wash under coloured lines
+    if (!isTotal && !neutral && !o.log) {
+      const g = ctx.createLinearGradient(0, L.top, 0, bottomY);
+      g.addColorStop(0, hexA(color, T.dark ? 0.16 : 0.12));
+      g.addColorStop(1, hexA(color, 0));
+      ctx.fillStyle = g;
+      for (const seg of segs) {
+        if (seg.length < 2) continue;
+        ctx.beginPath();
+        seg.forEach(([px, py], k) => (k ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
+        ctx.lineTo(seg[seg.length - 1][0], bottomY); ctx.lineTo(seg[0][0], bottomY); ctx.closePath();
+        ctx.fill();
+      }
+    }
     ctx.lineJoin = "round"; ctx.lineCap = "round";
+    // glow pass
+    if (!isTotal && !neutral) {
+      trace();
+      ctx.strokeStyle = hexA(color, T.dark ? 0.22 : 0.14);
+      ctx.lineWidth = (o.animated ? 8 : 6) * s;
+      ctx.stroke();
+    }
+    trace();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = (isTotal ? 1.75 : neutral ? 1.75 : 2.6) * s;
     ctx.setLineDash(isTotal ? [5 * s, 4 * s] : []);
     ctx.stroke();
     ctx.setLineDash([]);
@@ -231,33 +263,20 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, o: FrameOpt
 
   // neutral series first so coloured ones sit on top
   const ordered = [...view.series].sort((a, b) => (a.repo.slot < 0 ? -1 : 0) - (b.repo.slot < 0 ? -1 : 0));
-  for (const sr of ordered) drawSeries(sr, sr.repo.color ?? T.neutralSeries, false);
-  if (view.total) drawSeries(view.total, T.ink2, true);
-
-  // tags (release markers)
-  for (const sr of view.series) {
-    for (const tag of sr.repo.raw.tags) {
-      const fiTag = dayToFi(Math.floor(new Date(tag.d).getTime() / 86_400_000));
-      if (fiTag < 0 || fiTag > cursor) continue;
-      const v = valueAt(sr, fiTag);
-      if (Number.isNaN(v)) continue;
-      const px = xAt(fiTag), py = y(v), r = 3.5 * s;
-      ctx.beginPath();
-      ctx.moveTo(px, py - r); ctx.lineTo(px + r, py); ctx.lineTo(px, py + r); ctx.lineTo(px - r, py); ctx.closePath();
-      ctx.fillStyle = T.surface; ctx.fill();
-      ctx.strokeStyle = sr.repo.color ?? T.neutralSeries; ctx.lineWidth = 1.5 * s; ctx.stroke();
-    }
-  }
+  for (const sr of ordered) drawSeries(sr, sr.repo.color ?? T.neutralSeries, false, !sr.repo.color);
+  if (view.total) drawSeries(view.total, T.ink2, true, true);
 
   // head dots (+ glow and birth pulse while animating)
   if (o.animated || cursor < n - 1) {
     for (const h of heads) {
       if (o.animated) {
-        const g = ctx.createRadialGradient(h.x, h.y, 0, h.x, h.y, 16 * s);
-        g.addColorStop(0, hexA(h.color, T.dark ? 0.45 : 0.3));
+        const R = 26 * s;
+        const g = ctx.createRadialGradient(h.x, h.y, 0, h.x, h.y, R);
+        g.addColorStop(0, hexA(h.color, T.dark ? 0.65 : 0.4));
+        g.addColorStop(0.35, hexA(h.color, T.dark ? 0.22 : 0.14));
         g.addColorStop(1, hexA(h.color, 0));
         ctx.fillStyle = g;
-        ctx.beginPath(); ctx.arc(h.x, h.y, 16 * s, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(h.x, h.y, R, 0, Math.PI * 2); ctx.fill();
         const ageSec = (cursorDay - h.born) / Math.max(0.001, o.daysPerSecond);
         if (ageSec >= 0 && ageSec < 0.9) {
           const p = ageSec / 0.9;
@@ -266,9 +285,10 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, o: FrameOpt
           ctx.beginPath(); ctx.arc(h.x, h.y, (5 + 22 * easeOut(p)) * s, 0, Math.PI * 2); ctx.stroke();
         }
       }
-      ctx.beginPath(); ctx.arc(h.x, h.y, 4.5 * s, 0, Math.PI * 2);
+      ctx.beginPath(); ctx.arc(h.x, h.y, 5 * s, 0, Math.PI * 2);
       ctx.fillStyle = h.color; ctx.fill();
       ctx.lineWidth = 2 * s; ctx.strokeStyle = T.surface; ctx.stroke();
+      if (o.animated) { ctx.beginPath(); ctx.arc(h.x, h.y, 1.8 * s, 0, Math.PI * 2); ctx.fillStyle = "#fff"; ctx.fill(); }
     }
   }
   ctx.restore();
@@ -358,6 +378,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, o: FrameOpt
       ctx.fillRect(L.left, o.height - 12 * s, L.w * p, 2 * s);
     }
   }
+  L.heads = heads.map((h) => ({ name: h.name, x: h.x, y: h.y, v: h.v, color: h.color, total: !h.sr }));
   return L;
 }
 
