@@ -234,21 +234,6 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, o: FrameOpt
   for (const sr of ordered) drawSeries(sr, sr.repo.color ?? T.neutralSeries, false);
   if (view.total) drawSeries(view.total, T.ink2, true);
 
-  // tags (release markers)
-  for (const sr of view.series) {
-    for (const tag of sr.repo.raw.tags) {
-      const fiTag = dayToFi(Math.floor(new Date(tag.d).getTime() / 86_400_000));
-      if (fiTag < 0 || fiTag > cursor) continue;
-      const v = valueAt(sr, fiTag);
-      if (Number.isNaN(v)) continue;
-      const px = xAt(fiTag), py = y(v), r = 3.5 * s;
-      ctx.beginPath();
-      ctx.moveTo(px, py - r); ctx.lineTo(px + r, py); ctx.lineTo(px, py + r); ctx.lineTo(px - r, py); ctx.closePath();
-      ctx.fillStyle = T.surface; ctx.fill();
-      ctx.strokeStyle = sr.repo.color ?? T.neutralSeries; ctx.lineWidth = 1.5 * s; ctx.stroke();
-    }
-  }
-
   // head dots (+ glow and birth pulse while animating)
   if (o.animated || cursor < n - 1) {
     for (const h of heads) {
