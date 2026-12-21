@@ -1,3 +1,5 @@
+> **This is the `classic` branch**: the app as it was before the sound-and-effects update, frozen and served from `/repo-timelapse/classic/`. `main`'s deploy builds it alongside the current version; the switch in the top bar flips between them. Changes here go live on the next deploy of `main`.
+
 # Repo Timelapse
 
 An animated, private dashboard of my GitHub repos: **commits**, **lines of code** and **repo size** over time. Each metric has an animated version (exportable as MP4/WebM) and a static version (exportable as PNG/SVG/CSV).

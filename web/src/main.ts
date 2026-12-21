@@ -9,6 +9,10 @@ import { drawFrame, indexFromX, logFloor, yTarget, type FrameOpts, type Layout, 
 import { bestVideoType, download, exportPNG, exportSVG, recordVideo } from "./export";
 import { clearDetailCache, loadDetails, setDetailFetcher, type RawDetail } from "./detail";
 import type { Tab, ViewCtx, ViewFactory, VisualView } from "./views/common";
+import { HOME, goLook, setLook } from "./look";
+
+// This is the classic version (before the sound-and-effects update). Opening it remembers the choice.
+setLook("classic");
 
 // visual views load on demand (three.js etc. only when a 3D view is opened)
 const VIEWS: Record<Exclude<Tab, "timeline">, () => Promise<{ default: ViewFactory }>> = {
@@ -107,7 +111,9 @@ function renderSignIn(note = "") {
     <button class="btn-google" id="g">${ICON.google}<span>Continue with Google</span></button>
     <div class="gate-foot">${note ? esc(note) : "Private dashboard. Only the owner's Google account can see the data."}</div>`);
   document.getElementById("g")!.onclick = async () => {
-    const redirectTo = location.origin + import.meta.env.BASE_URL;
+    // sign-in returns to the main app (its address is the one registered for Google sign-in),
+    // which finishes signing in and sends you back here
+    const redirectTo = location.origin + HOME;
     const { error } = await sb.auth.signInWithOAuth({
       provider: "google",
       options: { redirectTo, queryParams: { prompt: "select_account", login_hint: ALLOWED_EMAIL } },
@@ -129,9 +135,7 @@ function renderError(msg: string) {
 }
 
 // ---------------------------------------------------------------- installable app (PWA)
-if ("serviceWorker" in navigator && import.meta.env.PROD) {
-  addEventListener("load", () => navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {}));
-}
+// (no service worker of its own: the main app's covers this folder too)
 interface InstallPrompt extends Event { prompt(): Promise<void>; userChoice: Promise<{ outcome: string }> }
 let installPrompt: InstallPrompt | null = null;
 const standalone = () => matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true;
@@ -330,6 +334,7 @@ function start(ds: Dataset, user: User | null) {
       <a class="icon-btn" id="ghLink" href="${ghBase}" target="_blank" rel="noopener" title="Your GitHub profile" aria-label="Open GitHub profile">${ICON.github}</a>
       <button class="icon-btn" id="installBtn" title="Install as an app" aria-label="Install as an app" hidden>${ICON.install}</button>
       <button class="icon-btn" id="tableBtn" title="Data table &amp; how it's measured" aria-label="Open data table" aria-haspopup="dialog">${ICON.table}</button>
+      <label class="look-toggle" title="Switch back to the new version (with sound and effects)"><span>Classic</span><input type="checkbox" class="switch" id="lookSw" checked aria-label="Classic version"></label>
       <button class="icon-btn" id="themeBtn" title="Toggle light / dark" aria-label="Toggle theme"></button>
       ${user ? `<div class="user">${avatar ? `<img class="avatar" src="${esc(avatar)}" alt="" referrerpolicy="no-referrer">` : ""}
         <button class="icon-btn" id="signOut" title="Sign out" aria-label="Sign out">${ICON.out}</button></div>` : ""}
@@ -760,6 +765,7 @@ function start(ds: Dataset, user: User | null) {
   tableModal.addEventListener("click", (e) => { if (e.target === tableModal) closeTable(); });
 
   // theme
+  $<HTMLInputElement>("lookSw").onchange = () => goLook("new");
   $("themeBtn").onclick = () => {
     const next = isDark() ? "light" : "dark";
     document.documentElement.dataset.theme = next;
