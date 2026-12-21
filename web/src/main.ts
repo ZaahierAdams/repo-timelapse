@@ -10,6 +10,7 @@ import {
 import { drawFrame, indexFromX, logFloor, yTarget, type FrameOpts, type Layout, type Theme } from "./chart";
 import { bestVideoType, download, exportPNG, exportSVG, recordVideo, withAudio } from "./export";
 import { sound } from "./audio";
+import { getLook, goLook } from "./look";
 import { TimelineFx, type FxSound } from "./fx";
 import { clearDetailCache, loadDetails, setDetailFetcher, type RawDetail } from "./detail";
 import type { Tab, ViewCtx, ViewFactory, VisualView } from "./views/common";
@@ -184,6 +185,8 @@ async function boot() {
   if (!session) return renderSignIn();
   const email = session.user.email?.toLowerCase();
   if (email !== ALLOWED_EMAIL) return renderDenied(email);
+  // classic chosen: hand over now that any sign-in redirect has been completed here
+  if (getLook() === "classic") return goLook("classic");
   renderLoading();
   let ds: Dataset;
   try { ds = await loadDataset(); } catch (e) {
@@ -348,6 +351,7 @@ function start(ds: Dataset, user: User | null) {
       <a class="icon-btn" id="ghLink" href="${ghBase}" target="_blank" rel="noopener" title="Your GitHub profile" aria-label="Open GitHub profile">${ICON.github}</a>
       <button class="icon-btn" id="installBtn" title="Install as an app" aria-label="Install as an app" hidden>${ICON.install}</button>
       <button class="icon-btn" id="tableBtn" title="Data table &amp; how it's measured" aria-label="Open data table" aria-haspopup="dialog">${ICON.table}</button>
+      <label class="look-toggle" title="Switch to the classic version (before sound and effects)"><span>Classic</span><input type="checkbox" class="switch" id="lookSw" aria-label="Classic version"></label>
       <button class="icon-btn" id="themeBtn" title="Toggle light / dark" aria-label="Toggle theme"></button>
       ${user ? `<div class="user">${avatar ? `<img class="avatar" src="${esc(avatar)}" alt="" referrerpolicy="no-referrer">` : ""}
         <button class="icon-btn" id="signOut" title="Sign out" aria-label="Sign out">${ICON.out}</button></div>` : ""}
@@ -831,6 +835,9 @@ function start(ds: Dataset, user: User | null) {
     syncControls(); renderPicker(); if (!tableModal.hidden) renderTable(); draw(); updateLive(true);
     active?.update();
   }
+  // version switch: classic is the build from before the sound-and-effects update
+  $<HTMLInputElement>("lookSw").onchange = () => { sound.setPlaying(false); goLook("classic"); };
+
   // sound controls
   const soundPop = $("soundPop");
   $("soundBtn").onclick = (e) => { e.stopPropagation(); togglePop("soundPop"); };

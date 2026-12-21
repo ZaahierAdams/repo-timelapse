@@ -84,7 +84,22 @@ The site is a PWA. On Android or desktop Chrome/Edge, use the install icon in th
 
 ## Adding a repo
 
-Copy [`templates/repo-timelapse.yml`](templates/repo-timelapse.yml) to `.github/workflows/repo-timelapse.yml` in the repo. The first push runs it. This repo tracks itself the same way. To remove a repo, delete that file and run `select public.repo_timelapse_delete_repo('<name>');` in Supabase.
+New repos are added automatically. Every hour, the [Auto-include new repos](.github/workflows/auto-include.yml) workflow puts [`templates/repo-timelapse.yml`](templates/repo-timelapse.yml) into `.github/workflows/repo-timelapse.yml` of any of my repos that doesn't have it yet. That commit is a push, so the repo's stats arrive within a minute or two. (Pull before your next push from an older local copy.) Forks, archived repos and empty repos are skipped. An empty repo is picked up after its first push.
+
+It needs one secret, set up once:
+
+1. On GitHub, go to **Settings → Developer settings → Fine-grained tokens → Generate new token**.
+2. Set **Repository access** to *All repositories*.
+3. Under **Permissions**, set **Contents** to *Read and write* and **Workflows** to *Read and write*.
+4. In this repo, go to **Settings → Secrets and variables → Actions** and add the token as a secret named `REPO_TIMELAPSE_INSTALLER`.
+
+Without the secret the workflow does nothing. When the token expires, generate a new one and replace the secret. To run it straight away, open **Actions → Auto-include new repos → Run workflow**. To add a repo by hand, copy the template into it yourself.
+
+To keep a repo out, list it in the Actions variable `TIMELAPSE_EXCLUDE` (comma-separated names). To remove a repo that's already in, delete its `.github/workflows/repo-timelapse.yml` and run `select public.repo_timelapse_delete_repo('<name>');` in Supabase. A repo whose workflow file you deleted is never re-added.
+
+## Classic version
+
+The switch in the top bar flips to the classic version: the app as it was before the sound-and-effects update. It is built from the [`classic`](../../tree/classic) branch and served from `/repo-timelapse/classic/`. The choice is remembered on that browser. Both versions share the same sign-in and data.
 
 ## Local development
 

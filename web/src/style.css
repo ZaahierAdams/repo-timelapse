@@ -974,3 +974,15 @@ body.is-playing .chart-card, body.is-playing .stage { box-shadow: var(--shadow),
 body.lite::before, body.lite .chart-card::after, body.lite .stage::after, body.lite .play-btn::before, body.lite .play-btn::after,
 body.lite .brand-name em, body.lite .sound-btn svg { animation: none !important; }
 body.lite .kpi, body.lite .tabs, body.lite .icon-btn, body.lite .range-btn, body.lite .chip-toggle, body.lite .seg { backdrop-filter: none; }
+
+/* version switch (new ↔ classic) */
+.look-toggle {
+  display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 6px 0 11px; border-radius: 11px; cursor: pointer;
+  border: 1px solid var(--ring); background: color-mix(in srgb, var(--surface) 82%, transparent); backdrop-filter: blur(12px);
+  font-size: 12.5px; font-weight: 600; color: var(--ink-2); transition: border-color .2s, color .2s;
+}
+.look-toggle:hover { border-color: var(--ring-strong); color: var(--ink); }
+.look-toggle .switch { width: 34px; height: 20px; }
+.look-toggle .switch::after { width: 14px; height: 14px; }
+.look-toggle .switch:checked::after { transform: translateX(14px); }
+@media (max-width: 640px) { .look-toggle { padding: 0 5px; } .look-toggle span { display: none; } }

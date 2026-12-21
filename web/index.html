@@ -2,6 +2,13 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      // Classic version chosen on this browser: open it straight away (but let a sign-in redirect finish here first)
+      try {
+        if (localStorage.getItem("rt-look") === "classic" && !/[?&](code|error)=/.test(location.search) && location.hostname !== "localhost")
+          location.replace("classic/" + location.search + location.hash);
+      } catch (e) {}
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="robots" content="noindex, nofollow" />
     <meta name="color-scheme" content="dark light" />

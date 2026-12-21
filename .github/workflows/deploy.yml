@@ -30,6 +30,22 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npm run build
+      # the classic version (before the sound-and-effects update) lives on the `classic` branch
+      # and is served from ./classic/; the switch in the top bar flips between the two
+      - uses: actions/checkout@v4
+        with:
+          ref: classic
+          path: _classic
+          persist-credentials: false
+      - name: Build classic version
+        working-directory: _classic/web
+        env:
+          VITE_BASE: /repo-timelapse/classic/
+        run: |
+          npm ci
+          npm run build
+          mkdir -p "$GITHUB_WORKSPACE/web/dist/classic"
+          cp -r dist/. "$GITHUB_WORKSPACE/web/dist/classic/"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web/dist
