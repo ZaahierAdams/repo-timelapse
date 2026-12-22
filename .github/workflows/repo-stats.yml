@@ -3,6 +3,12 @@ name: Repo Timelapse stats (reusable)
 # Called by a tiny workflow in each of my repos on every push. It reads only the
 # calling repo, using that repo's own built-in GITHUB_TOKEN, and uploads its stats
 # to Supabase with a GitHub OIDC token. No personal access tokens or secrets anywhere.
+#
+# This is the fast path (stats within a minute of a push) and it uses the private repo's
+# Actions minutes, so it only runs for pushes to the default branch (other branches don't
+# change the stats). When the Actions budget is used up, GitHub won't start it; the
+# "Collect stats" workflow (collect-all.yml, free in this public repo) then catches up
+# within 15 minutes.
 on:
   workflow_call:
 
@@ -12,6 +18,8 @@ permissions:
 
 jobs:
   stats:
+    # skipped jobs use no minutes
+    if: github.event_name != 'push' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

@@ -82,20 +82,18 @@ Playback is meant to feel like a highlight reel:
 
 The site is a PWA. On Android or desktop Chrome/Edge, use the install icon in the top bar (or the browser's *Install app* menu). On iPhone or iPad, open it in Safari and choose **Share → Add to Home Screen**. The service worker caches only the app's own files; sign-in and the stats always come live from Supabase.
 
-## Adding a repo
+## How stats are collected
 
-New repos are added automatically. Every hour, the [Auto-include new repos](.github/workflows/auto-include.yml) workflow puts [`templates/repo-timelapse.yml`](templates/repo-timelapse.yml) into `.github/workflows/repo-timelapse.yml` of any of my repos that doesn't have it yet. That commit is a push, so the repo's stats arrive within a minute or two. (Pull before your next push from an older local copy.) Forks, archived repos and empty repos are skipped. An empty repo is picked up after its first push.
+Stats reach Supabase in two ways, and you don't need to do anything for either:
 
-It needs one secret, set up once:
+- **Fast path (uses your private Actions minutes):** each repo has `.github/workflows/repo-timelapse.yml`, which runs on pushes to its default branch. Stats land within about a minute. Pushes to other branches skip it, so they cost nothing.
+- **Fallback (free):** the [Collect stats](.github/workflows/collect-all.yml) workflow runs every 15 minutes in this public repo. Public repos' Actions minutes are free, so the private-repo budget doesn't affect it. It asks Supabase what it already has and collects only repos pushed since. When the Actions budget is used up, GitHub won't start the fast path, and this catches up within 15 minutes. It also picks up brand-new repos on its own.
 
-1. On GitHub, go to **Settings → Developer settings → Fine-grained tokens → Generate new token**.
-2. Set **Repository access** to *All repositories*.
-3. Under **Permissions**, set **Contents** to *Read and write* and **Workflows** to *Read and write*.
-4. In this repo, go to **Settings → Secrets and variables → Actions** and add the token as a secret named `REPO_TIMELAPSE_INSTALLER`.
+New repos are included automatically. The collector reads them straight away, and [Auto-include new repos](.github/workflows/auto-include.yml) adds the fast-path workflow file to them within the hour (empty repos after their first push).
 
-Without the secret the workflow does nothing. When the token expires, generate a new one and replace the secret. To run it straight away, open **Actions → Auto-include new repos → Run workflow**. To add a repo by hand, copy the template into it yourself.
+Both use the `REPO_TIMELAPSE_INSTALLER` secret, a fine-grained token for all repositories with **Contents** and **Workflows** set to *Read and write*. Set it up once: on GitHub, go to **Settings → Developer settings → Fine-grained tokens**, then add the token to this repo under **Settings → Secrets and variables → Actions**. When it expires, generate a new one and replace the secret. To re-collect everything, open **Actions → Collect stats → Run workflow** and tick *Re-collect every repo*.
 
-To keep a repo out, list it in the Actions variable `TIMELAPSE_EXCLUDE` (comma-separated names). To remove a repo that's already in, delete its `.github/workflows/repo-timelapse.yml` and run `select public.repo_timelapse_delete_repo('<name>');` in Supabase. A repo whose workflow file you deleted is never re-added.
+To keep a repo out, list it in the Actions variable `TIMELAPSE_EXCLUDE` (comma-separated names), then run `select public.repo_timelapse_delete_repo('<name>');` in Supabase.
 
 ## Classic version
 
