@@ -114,6 +114,20 @@ function runningMax(v: Float64Array) {
   return out;
 }
 
+/**
+ * The day the playhead is on. Points are days (cumulative) or week starts (per week); between two
+ * points it moves evenly, and the last point always means the end of the range, so per-week
+ * playback ends on `to` (today) rather than on the Monday that starts the last week.
+ */
+export function dayAt(view: View, cursor: number): number {
+  const n = view.xs.length;
+  if (!n) return view.to;
+  const i = Math.max(0, Math.min(n - 1, Math.floor(cursor)));
+  if (i >= n - 1) return view.to;
+  const a = view.xs[i], b = i + 1 === n - 1 ? view.to : view.xs[i + 1];
+  return Math.max(view.from, Math.min(view.to, a + (cursor - i) * (b - a)));
+}
+
 export function buildView(u: Universe, visible: Prepared[], metric: Metric, mode: Mode,
                           from: number, to: number, withTotal: boolean): View {
   from = Math.max(from, u.day0); to = Math.min(to, u.day1);

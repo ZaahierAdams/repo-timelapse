@@ -2,7 +2,7 @@
 // onto any CanvasRenderingContext2D-compatible context (screen canvas, offscreen canvas for
 // PNG/video, or svgcanvas for SVG).
 import {
-  fmtDate, fmtMetric, fmtMonth, fmtMonthYear, METRIC_LABEL, valueAt,
+  dayAt, fmtDate, fmtMetric, fmtMonth, fmtMonthYear, METRIC_LABEL, valueAt,
   type View, type ViewSeries,
 } from "./data";
 
@@ -88,7 +88,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, o: FrameOpt
   const xAt = (fi: number) => L.left + (n <= 1 ? L.w : (fi / (n - 1)) * L.w);
   const y = yScale(o.yMax, o.log, L, o.logMin);
   const cursor = Math.max(0, Math.min(n - 1, o.cursor));
-  const cursorDay = view.xs[Math.floor(cursor)] + (cursor % 1) * view.step;
+  const cursorDay = dayAt(view, cursor);
 
   // background
   ctx.fillStyle = T.surface;
