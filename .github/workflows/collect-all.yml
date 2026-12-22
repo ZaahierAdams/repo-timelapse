@@ -1,0 +1,39 @@
+name: Collect stats
+
+# Every 15 minutes: collects every repo pushed since the last run (new repos included) and uploads
+# it to Supabase. Runs here in the public repo, so it uses no private Actions minutes.
+# Needs the REPO_TIMELAPSE_INSTALLER secret (fine-grained token, all repos, Contents: read).
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      all:
+        description: Re-collect every repo, changed or not
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: collect-all
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: collector
+      - name: Collect and upload changed repos
+        env:
+          GH_TOKEN: ${{ secrets.REPO_TIMELAPSE_INSTALLER }}
+          OWNER: ${{ github.repository_owner }}
+          TIMELAPSE_EXCLUDE: ${{ vars.TIMELAPSE_EXCLUDE }}
+          FORCE_ALL: ${{ inputs.all && '1' || '0' }}
+        run: python3 collector/collect_all.py
