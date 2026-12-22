@@ -1,7 +1,7 @@
 import "./style.css";
 import { createClient, type User } from "@supabase/supabase-js";
 import {
-  buildView, commitsPerDay, fmtBytes, fmtCompact, fmtDate, fmtInt, fmtMetric, fmtMonth, fmtSigned, fromDay,
+  buildView, commitsPerDay, dayAt, fmtBytes, fmtCompact, fmtDate, fmtInt, fmtMetric, fmtMonth, fmtSigned, fromDay,
   fmtMonthYear, kpis, languageMix, METRIC_LABEL, prepare, toDay, valueAt,
   type Dataset, type Metric, type Mode, type Prepared, type Universe, type View,
 } from "./data";
@@ -499,7 +499,7 @@ function start(ds: Dataset, user: User | null) {
     const span = Math.max(1, st.to - st.from);
     return (span / Math.min(40, Math.max(8, span * 0.075))) * st.speed;
   };
-  const cursorDay = () => view.xs[Math.floor(cursor)] + (cursor % 1) * view.step;
+  const cursorDay = () => dayAt(view, cursor);
   const lastIndex = () => Math.max(0, view.xs.length - 1);
 
   function recompute(resetAnim: boolean) {
