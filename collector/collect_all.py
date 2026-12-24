@@ -58,7 +58,8 @@ def main() -> int:
         clones = Path(tmp)
         for meta in list_repos(TOKEN, OWNER):
             name = meta["name"]
-            if name.lower() in EXCLUDE or meta.get("size") == 0:
+            # (not size == 0: GitHub reports size 0 for hours after a new repo's first push)
+            if name.lower() in EXCLUDE:
                 counts["skipped"] += 1; continue
             if not FORCE and name in stored and stored[name] == meta.get("pushed_at"):
                 counts["unchanged"] += 1; continue
@@ -70,6 +71,8 @@ def main() -> int:
                 })
                 counts["collected" if res else "removed (no history)"] += 1
             except (Exception, urllib.error.HTTPError) as e:  # one bad repo shouldn't stop the rest
+                if meta.get("size") == 0:  # truly empty: nothing to clone yet, try again after its first push
+                    counts["skipped"] += 1; continue
                 counts["failed"] += 1
                 print(f"::warning::a repo failed ({type(e).__name__}{f' HTTP {e.code}' if isinstance(e, urllib.error.HTTPError) else ''})")
     print("Repos: " + ", ".join(f"{k} {v}" for k, v in counts.items() if v))

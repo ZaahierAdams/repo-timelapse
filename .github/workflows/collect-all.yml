@@ -5,7 +5,7 @@ name: Collect stats
 # Needs the REPO_TIMELAPSE_INSTALLER secret (fine-grained token, all repos, Contents: read).
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "7,22,37,52 * * * *"  # off the busy quarter-hours, which GitHub drops first
   workflow_dispatch:
     inputs:
       all:
